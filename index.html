@@ -12,12 +12,22 @@
   <main>
     <section id="screen-home" class="screen" aria-labelledby="tab-home">
       <h1>ホーム</h1>
-      <div id="home-remaining" class="home-remaining">--</div>
-      <div id="home-today" class="home-today">今日 -- 本 / 目安 --</div>
-      <div id="home-pace" class="home-pace">ペース差 --</div>
-      <div id="home-slots" class="home-slots"></div>
-      <div id="home-elapsed" class="home-elapsed">前回から --</div>
-      <div id="home-record" class="home-record"></div>
+      <div class="home-remaining-wrap">
+        <span class="home-label">今月あと</span>
+        <span id="home-remaining" class="home-remaining">--</span>
+        <span class="home-label">本</span>
+      </div>
+      <div id="home-today" class="home-today">今日 -- 本 / 目安 --本</div>
+      <div class="home-pace-row">
+        <span id="home-pace" class="home-pace">--</span>
+        <span class="home-pace-note">理想ペースより</span>
+      </div>
+      <div id="home-slots" class="home-slots" aria-hidden="true"></div>
+      <div id="home-pack" class="home-pack">--</div>
+      <div id="home-elapsed" class="home-elapsed">--</div>
+      <div id="home-record" class="home-record">
+        <button type="button" id="record-button" class="record-button">1本吸った</button>
+      </div>
     </section>
 
     <section id="screen-history" class="screen" aria-labelledby="tab-history" hidden>

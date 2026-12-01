@@ -1,4 +1,9 @@
-// 画面の切り替えだけを持つ（T1）。
+import {
+  dayKey, countInMonth, countOnDay, countBeforeDay, remaining, todayTarget,
+  formatTarget, paceDiff, formatPaceDiff, currentPack, activePack, elapsedText,
+} from './calc.js';
+
+// 画面の切り替え（T1）。
 const tabs = document.querySelectorAll('.tabbar button');
 
 function showScreen(targetId) {
@@ -169,3 +174,53 @@ window.smokeLog = {
   get state() { return state; },
   addRecord, removeRecord, updateRecordTs,
 };
+
+// ---- ホーム画面の表示（T4） ----
+const $ = (id) => document.getElementById(id);
+
+export function render(now = Date.now()) {
+  const { settings, records } = state;
+  const hour = settings.dayStartHour;
+  const today = dayKey(now, hour);
+  const monthCount = countInMonth(records, today, hour);
+  const rem = remaining(settings.monthlyLimit, monthCount);
+  const target = todayTarget(settings.monthlyLimit, countBeforeDay(records, today, hour), today);
+  const diff = paceDiff(monthCount, settings.monthlyLimit, today);
+  const size = activePack(settings.packs, today).size;
+  const pack = currentPack(monthCount, size);
+
+  const remEl = $('home-remaining');
+  remEl.textContent = rem < 0 ? '\u2212' + Math.abs(rem) : String(rem);
+  remEl.classList.toggle('is-over', rem < 0);
+
+  $('home-today').textContent =
+    `今日 ${countOnDay(records, today, hour)}本 / 目安 ${formatTarget(target)}本`;
+
+  const paceEl = $('home-pace');
+  paceEl.textContent = formatPaceDiff(diff);
+  paceEl.classList.toggle('is-over', diff > 0);
+
+  const slots = $('home-slots');
+  slots.style.gridTemplateColumns = `repeat(${Math.ceil(size / 2)}, 1fr)`;
+  if (slots.children.length !== size) {
+    slots.replaceChildren(...Array.from({ length: size }, () => {
+      const d = document.createElement('div');
+      d.className = 'slot';
+      return d;
+    }));
+  }
+  const filled = pack ? pack.nth : 0;
+  Array.from(slots.children).forEach((el, i) => el.classList.toggle('filled', i < filled));
+  $('home-pack').textContent = pack ? `${pack.pack}箱目の${pack.nth}本目` : 'まだ0本';
+
+  const last = records.length ? records[records.length - 1].ts : null;
+  const el = elapsedText(last, now);
+  $('home-elapsed').textContent = el === null ? 'まだ記録がありません' : `前回から ${el}`;
+}
+
+onChange(() => render());
+render();
+setInterval(() => render(), 60000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') render();
+});
