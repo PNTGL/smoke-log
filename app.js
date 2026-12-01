@@ -306,7 +306,8 @@ function showUndo(id) {
 export function recordOne(ts = Date.now()) {
   const record = addRecord(ts);
   try {
-    navigator.vibrate?.(30);
+    // タップ以外（?action=add）で呼ぶと Chrome が警告を出すので、操作中だけ振動させる
+    if (navigator.userActivation?.isActive ?? true) navigator.vibrate?.(30);
   } catch {
     // 振動できなくても記録には影響させない
   }
