@@ -6,6 +6,9 @@
   <meta name="theme-color" content="#F3ECDC" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#10201F" media="(prefers-color-scheme: dark)">
   <title>喫煙記録</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
@@ -86,5 +89,19 @@
   </nav>
 
   <script type="module" src="./app.js"></script>
+  <script>
+    // Service Worker の登録（T9）。初回インストール時は再読み込みせず、
+    // 更新で新しい SW に切り替わったときだけ1回読み込み直す。
+    if ('serviceWorker' in navigator) {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController || reloaded) return;
+        reloaded = true;
+        location.reload();
+      });
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+  </script>
 </body>
 </html>
