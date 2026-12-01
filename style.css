@@ -37,7 +37,7 @@ body {
 main {
   max-width: 32rem;
   margin: 0 auto;
-  padding: 1rem 1rem calc(var(--tabbar-h) + 6.5rem + env(safe-area-inset-bottom));
+  padding: 1rem 1rem calc(var(--tabbar-h) + 9.5rem + env(safe-area-inset-bottom));
 }
 
 .screen[hidden] { display: none; }
@@ -68,9 +68,35 @@ h1 {
   right: 0;
   bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 0.75rem);
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
   pointer-events: none;
 }
+.undo-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.5rem 0.5rem 0.5rem 1.1rem;
+  border-radius: 1.5rem;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.undo-toast[hidden] { display: none; }
+.undo-button {
+  min-height: 2.75rem;
+  padding: 0 1rem;
+  border: 2px solid var(--on-primary);
+  border-radius: 1.4rem;
+  background: transparent;
+  color: var(--on-primary);
+  font: inherit;
+  cursor: pointer;
+}
+.undo-button:focus-visible { outline: 3px solid var(--heading); outline-offset: 2px; }
 .record-button {
   pointer-events: auto;
   width: min(80vw, 18rem);

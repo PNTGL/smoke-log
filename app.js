@@ -224,3 +224,55 @@ setInterval(() => render(), 60000);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') render();
 });
+
+// ---- 1本記録と取り消し（T5） ----
+const UNDO_MS = 5000;
+let undoTimer = null;
+let undoEl = null;
+
+function hideUndo() {
+  clearTimeout(undoTimer);
+  undoTimer = null;
+  if (undoEl) undoEl.hidden = true;
+}
+
+function showUndo(id) {
+  if (!undoEl) {
+    undoEl = document.createElement('div');
+    undoEl.id = 'undo-toast';
+    undoEl.className = 'undo-toast';
+    undoEl.setAttribute('role', 'status');
+    undoEl.setAttribute('aria-live', 'polite');
+    const msg = document.createElement('span');
+    msg.textContent = '1本記録しました';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'undo-button';
+    btn.className = 'undo-button';
+    btn.textContent = '取り消す';
+    undoEl.append(msg, btn);
+    $('home-record').prepend(undoEl);
+  }
+  // 取り消す対象は、いま表示している1件の id に固定する
+  undoEl.querySelector('button').onclick = () => {
+    removeRecord(id);
+    hideUndo();
+  };
+  undoEl.hidden = false;
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(hideUndo, UNDO_MS);
+}
+
+// 1本記録する。T10（?action=add）からも呼べるようにまとめてある。
+export function recordOne(ts = Date.now()) {
+  const record = addRecord(ts);
+  try {
+    navigator.vibrate?.(30);
+  } catch {
+    // 振動できなくても記録には影響させない
+  }
+  showUndo(record.id);
+  return record;
+}
+
+$('record-button').addEventListener('click', () => recordOne());
