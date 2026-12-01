@@ -12,3 +12,160 @@ function showScreen(targetId) {
 for (const tab of tabs) {
   tab.addEventListener('click', () => showScreen(tab.dataset.target));
 }
+
+// ---- データの保存（T3） ----
+const STORAGE_KEY = 'smoke-log';
+
+function defaultState() {
+  return {
+    app: 'smoke-log',
+    version: 1,
+    settings: {
+      monthlyLimit: 140,
+      dayStartHour: 6,
+      packs: [{ from: '2026-07-01', size: 14, price: 440 }],
+    },
+    records: [],
+  };
+}
+
+let state = defaultState();
+let saveBlocked = false; // 読み込みに失敗したら true。以後は保存しない（記録を失わないため）
+const listeners = [];
+
+function showError(message) {
+  let el = document.getElementById('app-error');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'app-error';
+    el.setAttribute('role', 'alert');
+    el.style.cssText =
+      'position:sticky;top:0;z-index:10;padding:12px 16px;background:#B3261E;color:#fff;font-weight:bold;';
+    document.body.prepend(el);
+  }
+  el.textContent = message;
+}
+
+function isValidShape(d) {
+  return (
+    d && typeof d === 'object' && !Array.isArray(d) &&
+    d.app === 'smoke-log' && d.version === 1 &&
+    d.settings && typeof d.settings === 'object' && !Array.isArray(d.settings) &&
+    Array.isArray(d.records) &&
+    d.records.every((r) => r && typeof r.id === 'string' && Number.isFinite(r.ts))
+  );
+}
+
+function normalize(d) {
+  const def = defaultState().settings;
+  const s = d.settings;
+  const settings = {
+    monthlyLimit: s.monthlyLimit ?? def.monthlyLimit,
+    dayStartHour: s.dayStartHour ?? def.dayStartHour,
+    packs: Array.isArray(s.packs) && s.packs.length ? s.packs : def.packs,
+  };
+  const records = d.records.map((r) => ({ id: r.id, ts: r.ts })).sort((a, b) => a.ts - b.ts);
+  return { app: 'smoke-log', version: 1, settings, records };
+}
+
+function notify() {
+  for (const cb of listeners) cb(state);
+}
+
+export function onChange(callback) {
+  listeners.push(callback);
+}
+
+export function load() {
+  let raw;
+  try {
+    raw = localStorage.getItem(STORAGE_KEY);
+  } catch {
+    saveBlocked = true;
+    showError('保存領域を使えません。記録は保存されません。');
+    state = defaultState();
+    return state;
+  }
+  if (raw === null) {
+    state = defaultState();
+    save();
+    return state;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!isValidShape(parsed)) throw new Error('shape');
+    state = normalize(parsed);
+  } catch {
+    saveBlocked = true;
+    state = defaultState();
+    showError('保存データを読み込めませんでした。保存データは上書きしていません。');
+  }
+  return state;
+}
+
+export function save() {
+  if (saveBlocked) return false;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return true;
+  } catch {
+    showError('保存できませんでした。');
+    return false;
+  }
+}
+
+function commit() {
+  save();
+  notify();
+}
+
+export function addRecord(ts) {
+  const record = { id: crypto.randomUUID(), ts };
+  state.records.push(record);
+  state.records.sort((a, b) => a.ts - b.ts);
+  commit();
+  return record;
+}
+
+export function removeRecord(id) {
+  const i = state.records.findIndex((r) => r.id === id);
+  if (i < 0) return false;
+  state.records.splice(i, 1);
+  commit();
+  return true;
+}
+
+export function updateRecordTs(id, ts) {
+  const r = state.records.find((x) => x.id === id);
+  if (!r) return false;
+  r.ts = ts;
+  state.records.sort((a, b) => a.ts - b.ts);
+  commit();
+  return true;
+}
+
+export function replaceAll(data) {
+  if (!isValidShape(data)) throw new Error('invalid data');
+  state = normalize(data);
+  saveBlocked = false; // 明示的な置き換えは壊れたデータからの復旧として許す
+  commit();
+}
+
+export function clearAll() {
+  state = defaultState();
+  saveBlocked = false;
+  commit();
+}
+
+load();
+try {
+  navigator.storage?.persist?.()?.catch?.(() => {});
+} catch {
+  // 失敗は無視
+}
+
+// デバッグ用（開発者ツールから確認する）
+window.smokeLog = {
+  get state() { return state; },
+  addRecord, removeRecord, updateRecordTs,
+};
