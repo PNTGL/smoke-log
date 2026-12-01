@@ -316,6 +316,21 @@ export function recordOne(ts = Date.now()) {
 
 $('record-button').addEventListener('click', () => recordOne());
 
+// ---- ?action=add で開いたときの1本記録（T10） ----
+// 先にアドレスから action を消し、そのあと記録する（記録後・置き換え前のリロードで二重記録しないため）。
+(function handleActionAdd() {
+  const url = new URL(location.href);
+  if (url.searchParams.get('action') !== 'add') return;
+  url.searchParams.delete('action');
+  try {
+    history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  } catch {
+    return; // 置き換えできないなら、リロードで二重記録になるので記録しない
+  }
+  showScreen('screen-home');
+  if (!saveBlocked) recordOne();
+})();
+
 // ---- 履歴画面（T6） ----
 // 再描画は onChange とタブ表示時だけ（1分ごとのホーム更新とは分けて、編集中の行を消さない）。
 let editingId = null;
