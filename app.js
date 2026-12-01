@@ -54,14 +54,44 @@ function showError(message) {
   el.textContent = message;
 }
 
+// 保存データと読み込みファイルの共通の検査。問題があれば理由の文字列、なければ null。
+export function validateData(d) {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return 'JSON の最上位がオブジェクトではありません';
+  if (d.app !== 'smoke-log') return 'app が "smoke-log" ではありません';
+  if (d.version !== 1) return 'version が 1 ではありません';
+  const s = d.settings;
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return 'settings がありません';
+  if (!Array.isArray(d.records)) return 'records が配列ではありません';
+  const ids = new Set();
+  for (const r of d.records) {
+    if (!r || typeof r.id !== 'string' || !Number.isFinite(r.ts)) {
+      return 'records に、文字列の id と数値の ts を持たない要素があります';
+    }
+    if (ids.has(r.id)) return `records の id が重複しています（${r.id}）`;
+    ids.add(r.id);
+  }
+  if (s.monthlyLimit !== undefined &&
+      !(Number.isFinite(s.monthlyLimit) && s.monthlyLimit >= 1 && s.monthlyLimit <= 999)) {
+    return 'settings.monthlyLimit が 1〜999 の数値ではありません';
+  }
+  if (s.dayStartHour !== undefined &&
+      !(Number.isInteger(s.dayStartHour) && s.dayStartHour >= 0 && s.dayStartHour <= 23)) {
+    return 'settings.dayStartHour が 0〜23 の整数ではありません';
+  }
+  if (s.packs !== undefined) {
+    if (!Array.isArray(s.packs)) return 'settings.packs が配列ではありません';
+    for (const p of s.packs) {
+      if (!p || typeof p.from !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(p.from) ||
+          !Number.isInteger(p.size) || p.size < 1 || !Number.isFinite(p.price) || p.price < 0) {
+        return 'settings.packs に、from（YYYY-MM-DD）・size（1以上の整数）・price（0以上）がそろわない要素があります';
+      }
+    }
+  }
+  return null;
+}
+
 function isValidShape(d) {
-  return (
-    d && typeof d === 'object' && !Array.isArray(d) &&
-    d.app === 'smoke-log' && d.version === 1 &&
-    d.settings && typeof d.settings === 'object' && !Array.isArray(d.settings) &&
-    Array.isArray(d.records) &&
-    d.records.every((r) => r && typeof r.id === 'string' && Number.isFinite(r.ts))
-  );
+  return validateData(d) === null;
 }
 
 function normalize(d) {
@@ -511,3 +541,87 @@ $('set-form').addEventListener('submit', (e) => {
 for (const id of ['set-limit', 'set-size', 'set-price', 'set-hour']) {
   $(id).addEventListener('input', hideSaved);
 }
+
+// ---- 書き出し・読み込み・全消去（T8） ----
+const dataBox = $('set-data');
+dataBox.className = 'data-box';
+dataBox.innerHTML = `
+  <h2 class="data-head">データ</h2>
+  <div class="data-actions">
+    <button type="button" id="data-export" class="hist-btn">書き出す</button>
+    <label for="data-import" class="hist-btn data-file-label">読み込む</label>
+    <input type="file" id="data-import" class="data-file">
+  </div>
+  <div id="data-msg" class="data-msg" role="status" aria-live="polite" hidden></div>
+  <div class="data-actions">
+    <button type="button" id="data-clear" class="hist-btn hist-btn-danger">全データを消去</button>
+  </div>`;
+
+function dataMessage(text, isError) {
+  const m = $('data-msg');
+  m.textContent = text;
+  m.classList.toggle('is-error', Boolean(isError));
+  m.hidden = false;
+}
+
+function exportJson() {
+  let text = null;
+  if (saveBlocked) {
+    // 画面の state は既定値なので、読めるなら localStorage の生データを書き出す
+    try {
+      text = localStorage.getItem(STORAGE_KEY);
+    } catch {
+      text = null;
+    }
+  }
+  if (text === null) text = JSON.stringify(state, null, 2);
+  const name = `smoke-log-${tsToJstInput(Date.now()).slice(0, 10).replaceAll('-', '')}.json`;
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  dataMessage(`${name} を書き出しました`, false);
+}
+
+$('data-export').addEventListener('click', exportJson);
+
+$('data-import').addEventListener('change', async (e) => {
+  const input = e.target;
+  const file = input.files && input.files[0];
+  if (!file) return;
+  try {
+    let data;
+    try {
+      data = JSON.parse(await file.text());
+    } catch {
+      dataMessage('このファイルは読み込めません（JSON として読めません）', true);
+      return;
+    }
+    const problem = validateData(data);
+    if (problem) {
+      dataMessage(`このファイルは読み込めません（${problem}）`, true);
+      return;
+    }
+    const n = data.records.length;
+    if (!confirm(`いまの記録 ${state.records.length}件を、ファイルの ${n}件で置き換えます。よろしいですか？`)) {
+      return;
+    }
+    replaceAll(data);
+    fillSettings();
+    dataMessage(`読み込みました（${n}件）`, false);
+  } finally {
+    input.value = ''; // 同じファイルを続けて選べるように
+  }
+});
+
+$('data-clear').addEventListener('click', () => {
+  if (!confirm('すべての記録と設定を消去します。よろしいですか？')) return;
+  if (!confirm('本当に消去しますか？元に戻せません。')) return;
+  clearAll();
+  fillSettings();
+  dataMessage('消去しました', false);
+});

@@ -219,3 +219,14 @@ h1 {
 .set-form .hist-input[aria-invalid="true"] { border-color: var(--warn); }
 .set-saved { color: var(--heading); font-weight: 700; align-self: center; }
 .set-saved[hidden] { display: none; }
+
+/* T8: データ */
+.data-box { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.data-head { font-size: 1.1rem; color: var(--heading); margin: 0 0 0.75rem; }
+.data-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.75rem; }
+.data-file-label { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.data-file { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.data-file:focus-visible + .data-msg, .data-file:focus-visible { outline: 3px solid var(--heading); }
+.data-msg { margin: 0 0 0.75rem; font-weight: 700; color: var(--heading); }
+.data-msg.is-error { color: var(--warn); }
+.data-msg[hidden] { display: none; }
