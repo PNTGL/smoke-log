@@ -32,7 +32,19 @@
 
     <section id="screen-history" class="screen" aria-labelledby="tab-history" hidden>
       <h1>履歴</h1>
-      <p>日ごとの本数と時刻がここに並びます（仮）。</p>
+      <div class="hist-add">
+        <button type="button" id="hist-add-open" class="hist-btn hist-btn-primary">記録を追加</button>
+        <form id="hist-add-form" class="hist-form" hidden>
+          <label class="hist-label" for="hist-add-input">追加する日時（日本時間）</label>
+          <input type="datetime-local" id="hist-add-input" class="hist-input" required>
+          <div class="hist-actions">
+            <button type="submit" class="hist-btn hist-btn-primary">追加</button>
+            <button type="button" id="hist-add-cancel" class="hist-btn">やめる</button>
+          </div>
+        </form>
+        <div id="hist-add-error" class="hist-error" role="alert" hidden></div>
+      </div>
+      <div id="hist-list" class="hist-list"></div>
     </section>
 
     <section id="screen-settings" class="screen" aria-labelledby="tab-settings" hidden>

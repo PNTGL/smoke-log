@@ -1,12 +1,14 @@
 import {
   dayKey, countInMonth, countOnDay, countBeforeDay, remaining, todayTarget,
   formatTarget, paceDiff, formatPaceDiff, currentPack, activePack, elapsedText,
+  formatDayLabel, formatTime, jstInputToTs, tsToJstInput,
 } from './calc.js';
 
 // 画面の切り替え（T1）。
 const tabs = document.querySelectorAll('.tabbar button');
 
 function showScreen(targetId) {
+  if (targetId === 'screen-history' && typeof renderHistory === 'function') renderHistory();
   for (const tab of tabs) {
     const selected = tab.dataset.target === targetId;
     tab.setAttribute('aria-selected', String(selected));
@@ -276,3 +278,138 @@ export function recordOne(ts = Date.now()) {
 }
 
 $('record-button').addEventListener('click', () => recordOne());
+
+// ---- 履歴画面（T6） ----
+// 再描画は onChange とタブ表示時だけ（1分ごとのホーム更新とは分けて、編集中の行を消さない）。
+let editingId = null;
+let adding = false;
+
+function el(tag, className, text) {
+  const e = document.createElement(tag);
+  if (className) e.className = className;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function button(label, className, onClick) {
+  const b = el('button', 'hist-btn ' + className, label);
+  b.type = 'button';
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+function editRow(r) {
+  const row = el('li', 'hist-row hist-editing');
+  const input = el('input', 'hist-input');
+  input.type = 'datetime-local';
+  input.value = tsToJstInput(r.ts);
+  input.setAttribute('aria-label', '記録の日時（日本時間）');
+  const err = el('div', 'hist-error');
+  err.setAttribute('role', 'alert');
+  err.hidden = true;
+  const actions = el('div', 'hist-actions');
+  actions.append(
+    button('保存', 'hist-btn-primary', () => {
+      const ts = jstInputToTs(input.value);
+      if (!Number.isFinite(ts)) {
+        err.textContent = '日時を入力してください。';
+        err.hidden = false;
+      } else if (ts > Date.now()) {
+        err.textContent = '未来の時刻にはできません。';
+        err.hidden = false;
+      } else {
+        editingId = null;
+        updateRecordTs(r.id, ts);
+      }
+    }),
+    button('削除', 'hist-btn-danger', () => {
+      if (confirm('この記録を削除しますか？')) {
+        editingId = null;
+        removeRecord(r.id);
+      }
+    }),
+    button('やめる', '', () => {
+      editingId = null;
+      renderHistory();
+    }),
+  );
+  row.append(input, err, actions);
+  return row;
+}
+
+export function renderHistory() {
+  const { settings, records } = state;
+  const hour = settings.dayStartHour;
+  const groups = new Map();
+  for (const r of records) {
+    const k = dayKey(r.ts, hour);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  const keys = [...groups.keys()].sort().reverse();
+  const list = $('hist-list');
+  if (!keys.length) {
+    list.replaceChildren(el('p', 'hist-empty', 'まだ記録がありません'));
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const k of keys) {
+    const rs = groups.get(k); // 時刻の古い順
+    const section = el('section', 'hist-day');
+    const h = el('h2', 'hist-day-head');
+    h.append(el('span', null, formatDayLabel(k)), el('span', 'hist-count', `${rs.length}本`));
+    const ul = el('ul', 'hist-rows');
+    for (const r of rs) {
+      if (r.id === editingId) {
+        ul.append(editRow(r));
+        continue;
+      }
+      const li = el('li', 'hist-row');
+      const b = el('button', 'hist-row-btn');
+      b.type = 'button';
+      b.setAttribute('aria-label', `${formatTime(r.ts)} の記録を修正`);
+      b.append(el('span', 'hist-time', formatTime(r.ts)));
+      if (tsToJstInput(r.ts).slice(0, 10) !== k) b.append(el('span', 'hist-next', '翌'));
+      b.addEventListener('click', () => {
+        editingId = r.id;
+        renderHistory();
+      });
+      li.append(b);
+      ul.append(li);
+    }
+    section.append(h, ul);
+    frag.append(section);
+  }
+  list.replaceChildren(frag);
+}
+
+function setAdding(on) {
+  adding = on;
+  $('hist-add-form').hidden = !on;
+  $('hist-add-open').hidden = on;
+  $('hist-add-error').hidden = true;
+  if (on) $('hist-add-input').value = tsToJstInput(Date.now());
+}
+
+$('hist-add-open').addEventListener('click', () => setAdding(true));
+$('hist-add-cancel').addEventListener('click', () => setAdding(false));
+$('hist-add-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const ts = jstInputToTs($('hist-add-input').value);
+  const err = $('hist-add-error');
+  if (!Number.isFinite(ts)) {
+    err.textContent = '日時を入力してください。';
+    err.hidden = false;
+    return;
+  }
+  if (ts > Date.now()) {
+    err.textContent = '未来の時刻は追加できません。';
+    err.hidden = false;
+    return;
+  }
+  addRecord(ts);
+  setAdding(false);
+});
+
+onChange(() => renderHistory());
+renderHistory();

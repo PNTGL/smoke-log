@@ -145,3 +145,69 @@ h1 {
   outline: 2px solid var(--primary);
   outline-offset: -4px;
 }
+
+/* 履歴画面（T6） */
+.hist-add { margin-bottom: 1rem; }
+.hist-btn {
+  min-height: 2.75rem;
+  min-width: 2.75rem;
+  padding: 0 1rem;
+  border: 2px solid var(--primary-deep);
+  border-radius: 1.4rem;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.hist-btn-primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); font-weight: 700; }
+.hist-btn-danger { border-color: var(--warn); color: var(--warn); }
+.hist-btn:focus-visible, .hist-row-btn:focus-visible, .hist-input:focus-visible { outline: 3px solid var(--heading); outline-offset: 2px; }
+.hist-form { display: flex; flex-direction: column; gap: 0.5rem; }
+.hist-form[hidden] { display: none; }
+.hist-label { font-size: 0.9rem; }
+.hist-input {
+  min-height: 2.75rem;
+  padding: 0 0.6rem;
+  border: 2px solid var(--line);
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  width: 100%;
+}
+.hist-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+.hist-error { color: var(--warn); font-weight: 700; margin-top: 0.4rem; }
+.hist-error[hidden] { display: none; }
+.hist-empty { text-align: center; margin-top: 2rem; }
+.hist-day { margin-top: 1.25rem; }
+.hist-day-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin: 0;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid var(--line);
+  font-size: 1.05rem;
+  color: var(--heading);
+}
+.hist-count { font-weight: 700; }
+.hist-rows { list-style: none; margin: 0; padding: 0; }
+.hist-row { border-bottom: 1px solid var(--line); }
+.hist-row-btn {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0 0.25rem;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 1.1rem;
+  text-align: left;
+  align-items: center;
+  cursor: pointer;
+}
+.hist-next { font-size: 0.75rem; padding: 0 0.35rem; border: 1px solid var(--line); border-radius: 0.6rem; }
+.hist-editing { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.6rem 0; }
