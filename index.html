@@ -49,7 +49,33 @@
 
     <section id="screen-settings" class="screen" aria-labelledby="tab-settings" hidden>
       <h1>設定</h1>
-      <p>月の上限、1箱の本数と価格、日付の区切り時刻（仮）。</p>
+      <form id="set-form" class="set-form" novalidate>
+        <div class="set-field">
+          <label class="hist-label" for="set-limit">月の上限（本、1〜999）</label>
+          <input type="text" id="set-limit" class="hist-input" inputmode="numeric" autocomplete="off">
+          <div id="set-limit-err" class="hist-error" role="alert" hidden></div>
+        </div>
+        <div class="set-field">
+          <label class="hist-label" for="set-size">1箱の本数（本、1〜50）</label>
+          <input type="text" id="set-size" class="hist-input" inputmode="numeric" autocomplete="off">
+          <div id="set-size-err" class="hist-error" role="alert" hidden></div>
+        </div>
+        <div class="set-field">
+          <label class="hist-label" for="set-price">1箱の価格（円、0〜99999）</label>
+          <input type="text" id="set-price" class="hist-input" inputmode="numeric" autocomplete="off">
+          <div id="set-price-err" class="hist-error" role="alert" hidden></div>
+        </div>
+        <div class="set-field">
+          <label class="hist-label" for="set-hour">日付の区切り時刻</label>
+          <select id="set-hour" class="hist-input"></select>
+        </div>
+        <div class="hist-actions">
+          <button type="submit" class="hist-btn hist-btn-primary">保存</button>
+          <span id="set-saved" class="set-saved" role="status" aria-live="polite" hidden>保存しました</span>
+        </div>
+      </form>
+      <!-- T8: 書き出し・読み込み・全消去はここに置く -->
+      <div id="set-data"></div>
     </section>
   </main>
 

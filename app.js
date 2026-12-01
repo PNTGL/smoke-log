@@ -8,6 +8,7 @@ import {
 const tabs = document.querySelectorAll('.tabbar button');
 
 function showScreen(targetId) {
+  if (targetId === 'screen-settings' && typeof fillSettings === 'function') fillSettings();
   if (targetId === 'screen-history' && typeof renderHistory === 'function') renderHistory();
   for (const tab of tabs) {
     const selected = tab.dataset.target === targetId;
@@ -149,6 +150,12 @@ export function updateRecordTs(id, ts) {
   state.records.sort((a, b) => a.ts - b.ts);
   commit();
   return true;
+}
+
+// 設定を部分的に更新して保存し、onChange を通知する（settings の変更は必ずここを通す）。
+export function updateSettings(partial) {
+  state.settings = { ...state.settings, ...partial };
+  commit();
 }
 
 export function replaceAll(data) {
@@ -413,3 +420,94 @@ $('hist-add-form').addEventListener('submit', (e) => {
 
 onChange(() => renderHistory());
 renderHistory();
+
+// ---- 設定画面（T7） ----
+const hourSelect = $('set-hour');
+for (let h = 0; h < 24; h++) {
+  const o = document.createElement('option');
+  o.value = String(h);
+  o.textContent = `${h}:00`;
+  hourSelect.append(o);
+}
+
+const SET_FIELDS = [
+  { id: 'set-limit', label: '月の上限', min: 1, max: 999 },
+  { id: 'set-size', label: '1箱の本数', min: 1, max: 50 },
+  { id: 'set-price', label: '1箱の価格', min: 0, max: 99999 },
+];
+
+function hideSaved() {
+  $('set-saved').hidden = true;
+}
+
+function clearSettingsErrors() {
+  for (const f of SET_FIELDS) {
+    $(f.id + '-err').hidden = true;
+    $(f.id).removeAttribute('aria-invalid');
+  }
+}
+
+// フォームを現在の設定で埋め直す（設定タブを開くたびに呼ぶ）。
+function fillSettings() {
+  const { settings } = state;
+  const pack = activePack(settings.packs, dayKey(Date.now(), settings.dayStartHour));
+  $('set-limit').value = String(settings.monthlyLimit);
+  $('set-size').value = String(pack.size);
+  $('set-price').value = String(pack.price);
+  hourSelect.value = String(settings.dayStartHour);
+  clearSettingsErrors();
+  hideSaved();
+}
+
+function parseIntField(text, min, max) {
+  const t = text.trim().replace(/[\uFF10-\uFF19]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFF10 + 48));
+  if (!/^\d+$/.test(t)) return null;
+  const n = Number(t);
+  return n >= min && n <= max ? n : null;
+}
+
+$('set-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  clearSettingsErrors();
+  hideSaved();
+  const v = {};
+  let ok = true;
+  for (const f of SET_FIELDS) {
+    const n = parseIntField($(f.id).value, f.min, f.max);
+    if (n === null) {
+      ok = false;
+      const err = $(f.id + '-err');
+      err.textContent = `${f.label}は${f.min}〜${f.max}の整数で入力してください。`;
+      err.hidden = false;
+      $(f.id).setAttribute('aria-invalid', 'true');
+    }
+    v[f.id] = n;
+  }
+  if (!ok) {
+    document.querySelector('#set-form [aria-invalid="true"]')?.focus();
+    return;
+  }
+
+  const { settings } = state;
+  // 「今日の記録日付」は変更前の区切り時刻で計算する
+  const today = dayKey(Date.now(), settings.dayStartHour);
+  const cur = activePack(settings.packs, today);
+  const size = v['set-size'];
+  const price = v['set-price'];
+  let packs = settings.packs;
+  if (size !== cur.size || price !== cur.price) {
+    packs = settings.packs.filter((p) => p.from !== today);
+    packs.push({ from: today, size, price });
+    packs.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+  }
+  updateSettings({
+    monthlyLimit: v['set-limit'],
+    dayStartHour: Number(hourSelect.value),
+    packs,
+  });
+  $('set-saved').hidden = false;
+});
+
+for (const id of ['set-limit', 'set-size', 'set-price', 'set-hour']) {
+  $(id).addEventListener('input', hideSaved);
+}

@@ -211,3 +211,11 @@ h1 {
 }
 .hist-next { font-size: 0.75rem; padding: 0 0.35rem; border: 1px solid var(--line); border-radius: 0.6rem; }
 .hist-editing { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.6rem 0; }
+
+/* 設定画面（T7） */
+.set-form { display: flex; flex-direction: column; gap: 1rem; }
+.set-field { display: flex; flex-direction: column; gap: 0.3rem; }
+.set-form select.hist-input { appearance: auto; }
+.set-form .hist-input[aria-invalid="true"] { border-color: var(--warn); }
+.set-saved { color: var(--heading); font-weight: 700; align-self: center; }
+.set-saved[hidden] { display: none; }
