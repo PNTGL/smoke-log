@@ -192,6 +192,29 @@ function makeCork() {
   return c;
 }
 
+// 箱の正面の陰影（無地。上→下のなだらかな明暗と、縁の丸みの明暗だけ）
+function makeFrontShade() {
+  const [c, g] = canvasOf(128, 256);
+  const v = g.createLinearGradient(0, 0, 0, 256);
+  v.addColorStop(0, '#ffffff');
+  v.addColorStop(0.5, '#dfe3e5');
+  v.addColorStop(1, '#a9afb3');
+  g.fillStyle = v;
+  g.fillRect(0, 0, 128, 256);
+  const h = g.createLinearGradient(0, 0, 128, 0);
+  h.addColorStop(0, 'rgba(0,0,0,0.22)');
+  h.addColorStop(0.05, 'rgba(255,255,255,0.12)');
+  h.addColorStop(0.12, 'rgba(0,0,0,0)');
+  h.addColorStop(0.88, 'rgba(0,0,0,0)');
+  h.addColorStop(0.95, 'rgba(0,0,0,0.12)');
+  h.addColorStop(1, 'rgba(0,0,0,0.3)');
+  g.fillStyle = h;
+  g.fillRect(0, 0, 128, 256);
+  g.fillStyle = 'rgba(255,255,255,0.35)';
+  g.fillRect(0, 0, 128, 3); // 上端の縁のハイライト
+  return c;
+}
+
 function makeDot() {
   const [c, g] = canvasOf(64, 64);
   const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
@@ -236,7 +259,7 @@ const FLAME_BASE_Y = 0.052;
 const FLAME_H = 0.026;
 const FIT_W = 0.1355; // 箱からライターの蓋までの幅
 const TARGET = new THREE.Vector3(-0.004, 0.043, 0.0);
-const ELEV = (18 * Math.PI) / 180;
+const ELEV = (23 * Math.PI) / 180;
 const FOV = 32;
 
 export async function createHand3D(container) {
@@ -335,7 +358,10 @@ export async function createHand3D(container) {
   }
   addMesh(box, new THREE.BoxGeometry(BW, BH, PT), cyan, 0, BH / 2, -BD / 2 + PT / 2);                     // 背面
   addMesh(box, new THREE.BoxGeometry(BW - 2 * PT, BH - 0.0006, 0.0003), white, 0, BH / 2, -BD / 2 + PT + 0.00015, false); // 背面の内張り
-  addMesh(box, new THREE.BoxGeometry(BW, BHF, PT), cyan, 0, BHF / 2, BD / 2 - PT / 2);                    // 正面
+  const frontMat = cyan.clone();
+  frontMat.map = keep(tex(makeFrontShade(), true));
+  frontMat.bumpMap = null;
+  addMesh(box, new THREE.BoxGeometry(BW, BHF, PT), frontMat, 0, BHF / 2, BD / 2 - PT / 2);                // 正面（上から下へ光の当たり方の差、縁の明暗）
   addMesh(box, new THREE.BoxGeometry(BW, PT, BD), cyan, 0, PT / 2, 0);                                     // 底
   addMesh(box, new THREE.BoxGeometry(BW - 2 * PT, 0.0004, BD - 2 * PT), white, 0, 0.0014, 0, false);       // 内側の底
 
@@ -350,9 +376,7 @@ export async function createHand3D(container) {
     s.lineTo(w / 2, y0);
     s.lineTo(w / 2, yt);
     s.lineTo(cw, yt);
-    s.lineTo(cw, yt - 0.0016);
-    s.bezierCurveTo(cw, yt - 0.0067, -cw, yt - 0.0067, -cw, yt - 0.0016);
-    s.lineTo(-cw, yt);
+    s.bezierCurveTo(cw * 0.75, yt - 0.0105, -cw * 0.75, yt - 0.0105, -cw, yt); // なだらかなU字（底は yt - 0.0079 ≒ hf - 0.001）
     s.lineTo(-w / 2, yt);
     s.closePath();
     const g = new THREE.ExtrudeGeometry(s, { depth: 0.0007, bevelEnabled: false });
@@ -362,7 +386,7 @@ export async function createHand3D(container) {
   // フリップトップのふた（背面の上端が軸。上面・正面・左右の三角の側面）
   const lidPivot = new THREE.Group();
   lidPivot.position.set(0, BH, -BD / 2);
-  lidPivot.rotation.x = -(105 * Math.PI) / 180;
+  lidPivot.rotation.x = -(80 * Math.PI) / 180;
   box.add(lidPivot);
   {
     const LWd = BW + 0.0016;
@@ -397,7 +421,7 @@ export async function createHand3D(container) {
     const innerW = BW - 2 * PT;
     const pitch = Math.min(0.0078, innerW / cols);
     const r = Math.min(0.0039, pitch / 2);
-    const top = BHF + 0.006;
+    const top = BHF + 0.0035;
     const geo = keep(new THREE.CylinderGeometry(r, r, top - 0.003, 20, 1));
     for (let row = 0; row < 2; row++) {
       for (let c = 0; c < cols; c++) {
@@ -551,8 +575,8 @@ export async function createHand3D(container) {
     const usable = Math.max(0.3, (cssH - HINT_H) / cssH);
     const dH = 0.15 / (2 * tanV * 0.7 * usable);
     camBase.d = Math.max(dW, dH);
-    // 縦の中心を高さの約55%に置く（画像全体を下へ 5% ずらす）
-    camera.setViewOffset(cssW, cssH, 0, -0.05 * cssH, cssW, cssH);
+    // 縦の中心を高さの約50%に置く
+    camera.setViewOffset(cssW, cssH, 0, 0, cssW, cssH);
     camera.updateProjectionMatrix();
   }
   const camBase = { d: 0.66 };
