@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#F3ECDC" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#10201F" media="(prefers-color-scheme: dark)">
+  <title>喫煙記録</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <section id="screen-home" class="screen" aria-labelledby="tab-home">
+      <div id="scene-wrap" class="scene-wrap" aria-hidden="true"><canvas id="scene"></canvas></div>
+      <h1 class="home-h1">ホーム</h1>
+      <div class="home-panel">
+      <div class="home-remaining-wrap">
+        <span class="home-label">今月あと</span>
+        <span id="home-remaining" class="home-remaining">--</span>
+        <span class="home-label">本</span>
+      </div>
+      <div id="home-today" class="home-today">今日 -- 本 / 目安 --本</div>
+      <div class="home-pace-row">
+        <span id="home-pace" class="home-pace">--</span>
+        <span class="home-pace-note">理想ペースより</span>
+      </div>
+      <div id="home-slots" class="home-slots" aria-hidden="true"></div>
+      <div id="home-pack" class="home-pack">--</div>
+      <div id="home-elapsed" class="home-elapsed">--</div>
+      </div>
+      <div id="home-record" class="home-record">
+        <button type="button" id="record-button" class="record-button">1本吸った</button>
+      </div>
+      <button type="button" id="lighter" class="lighter" aria-label="手元画面に戻る">
+        <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><rect x="7" y="9" width="10" height="13" rx="1" fill="#8A8F8F"/><rect x="7" y="5" width="10" height="4" fill="#B5BABA"/><path d="M12 0 L15 4 L9 4 Z" fill="#E8873F"/></svg>
+      </button>
+    </section>
+
+    <section id="screen-history" class="screen" aria-labelledby="tab-history" hidden>
+      <h1>履歴</h1>
+      <div class="hist-add">
+        <button type="button" id="hist-add-open" class="hist-btn hist-btn-primary">記録を追加</button>
+        <form id="hist-add-form" class="hist-form" hidden>
+          <label class="hist-label" for="hist-add-input">追加する日時（日本時間）</label>
+          <input type="datetime-local" id="hist-add-input" class="hist-input" required>
+          <div class="hist-actions">
+            <button type="submit" class="hist-btn hist-btn-primary">追加</button>
+            <button type="button" id="hist-add-cancel" class="hist-btn">やめる</button>
+          </div>
+        </form>
+        <div id="hist-add-error" class="hist-error" role="alert" hidden></div>
+      </div>
+      <div id="hist-list" class="hist-list"></div>
+    </section>
+
+    <section id="screen-settings" class="screen" aria-labelledby="tab-settings" hidden>
+      <h1>設定</h1>
+      <form id="set-form" class="set-form" novalidate>
+        <div class="set-field">
+          <label class="hist-label" for="set-limit">月の上限（本、1〜999）</label>
+          <input type="text" id="set-limit" class="hist-input" inputmode="numeric" autocomplete="off">
+          <div id="set-limit-err" class="hist-error" role="alert" hidden></div>
+        </div>
+        <div class="set-field">
+          <label class="hist-label" for="set-size">1箱の本数（本、1〜50）</label>
+          <input type="text" id="set-size" class="hist-input" inputmode="numeric" autocomplete="off">
+          <div id="set-size-err" class="hist-error" role="alert" hidden></div>
+        </div>
+        <div class="set-field">
+          <label class="hist-label" for="set-price">1箱の価格（円、0〜99999）</label>
+          <input type="text" id="set-price" class="hist-input" inputmode="numeric" autocomplete="off">
+          <div id="set-price-err" class="hist-error" role="alert" hidden></div>
+        </div>
+        <div class="set-field">
+          <label class="hist-label" for="set-hour">日付の区切り時刻</label>
+          <select id="set-hour" class="hist-input"></select>
+        </div>
+        <div class="set-field">
+          <label class="set-check" for="set-animation">
+            <input type="checkbox" id="set-animation">
+            <span>起動演出</span>
+          </label>
+        </div>
+        <div class="set-field">
+          <label class="set-check" for="set-sound">
+            <input type="checkbox" id="set-sound">
+            <span>効果音</span>
+          </label>
+        </div>
+        <div class="hist-actions">
+          <button type="submit" class="hist-btn hist-btn-primary">保存</button>
+          <span id="set-saved" class="set-saved" role="status" aria-live="polite" hidden>保存しました</span>
+        </div>
+      </form>
+      <!-- T8: 書き出し・読み込み・全消去はここに置く -->
+      <div id="set-data"></div>
+    </section>
+  </main>
+
+  <div id="hand" class="hand" role="button" tabindex="0" aria-label="タップして1本記録。下にスワイプで記録せずに進む" hidden>
+    <div class="hand-hint" aria-hidden="true">下にスワイプで見るだけ</div>
+  </div>
+
+  <nav class="tabbar" aria-label="画面の切り替え">
+    <button type="button" id="tab-home" data-target="screen-home" aria-selected="true">ホーム</button>
+    <button type="button" id="tab-history" data-target="screen-history" aria-selected="false">履歴</button>
+    <button type="button" id="tab-settings" data-target="screen-settings" aria-selected="false">設定</button>
+  </nav>
+
+  <script type="module" src="./app.js"></script>
+  <script>
+    // Service Worker の登録（T9）。初回インストール時は再読み込みせず、
+    // 更新で新しい SW に切り替わったときだけ1回読み込み直す。
+    if ('serviceWorker' in navigator) {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController || reloaded) return;
+        reloaded = true;
+        location.reload();
+      });
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+  </script>
+</body>
+</html>
