@@ -192,16 +192,16 @@ function makeCork() {
   return c;
 }
 
-// 箱の正面の陰影（無地。上→下のなだらかな明暗と、縁の丸みの明暗だけ）
-function makeFrontShade() {
-  const [c, g] = canvasOf(128, 256);
-  const v = g.createLinearGradient(0, 0, 0, 256);
+// 箱の正面の陰影（上→下のなだらかな明暗と、縁の丸みの明暗。図柄の上にも乗せる）
+function makeFrontShade(W, H) {
+  const [c, g] = canvasOf(W, H);
+  const v = g.createLinearGradient(0, 0, 0, H);
   v.addColorStop(0, '#ffffff');
   v.addColorStop(0.5, '#dfe3e5');
   v.addColorStop(1, '#a9afb3');
   g.fillStyle = v;
-  g.fillRect(0, 0, 128, 256);
-  const h = g.createLinearGradient(0, 0, 128, 0);
+  g.fillRect(0, 0, W, H);
+  const h = g.createLinearGradient(0, 0, W, 0);
   h.addColorStop(0, 'rgba(0,0,0,0.22)');
   h.addColorStop(0.05, 'rgba(255,255,255,0.12)');
   h.addColorStop(0.12, 'rgba(0,0,0,0)');
@@ -209,9 +209,163 @@ function makeFrontShade() {
   h.addColorStop(0.95, 'rgba(0,0,0,0.12)');
   h.addColorStop(1, 'rgba(0,0,0,0.3)');
   g.fillStyle = h;
-  g.fillRect(0, 0, 128, 256);
+  g.fillRect(0, 0, W, H);
   g.fillStyle = 'rgba(255,255,255,0.35)';
-  g.fillRect(0, 0, 128, 3); // 上端の縁のハイライト
+  g.fillRect(0, 0, W, Math.round(H * 3 / 256)); // 上端の縁のハイライト
+  return c;
+}
+
+// 箱の正面の図柄（地平線に沈む赤い三日月と、飛ぶ鷹。文字・人物なし）
+function drawFrontArt(g, W, H) {
+  const HY = H * 0.53; // 地平線
+  g.fillStyle = '#08a2d3';
+  g.fillRect(0, 0, W, H);
+
+  // 三日月（左へ約37度傾け、角が左上と上を向く。腹は右下。高さの下20%が地平線の下）
+  const R = W * 0.26;
+  const dd = 0.45 * R, ir = 0.88 * R;
+  const t = (dd * dd + R * R - ir * ir) / (2 * dd); // 外円と内円の交点（角）
+  const hx = Math.sqrt(R * R - t * t);
+  const ha = Math.atan2(-t, hx);
+  const hb = Math.atan2(-(t - dd), hx);
+  const rot = (-37 * Math.PI) / 180;
+  const cr = Math.cos(rot), sr = Math.sin(rot);
+  const topRel = Math.min(-t * cr + hx * sr, -t * cr - hx * sr); // 角の先の高さ（中心から）
+  const mh = R - topRel; // 月の高さ
+  const cx = W * 0.33;
+  const cy = HY - R + 0.2 * mh;
+  g.save();
+  g.beginPath();
+  g.rect(0, 0, W, HY);
+  g.clip();
+  const glow = g.createRadialGradient(cx, cy, R * 0.95, cx, cy, R * 1.45);
+  glow.addColorStop(0, 'rgba(217,68,43,0.10)');
+  glow.addColorStop(1, 'rgba(217,68,43,0)');
+  g.fillStyle = glow;
+  g.fillRect(0, 0, W, HY);
+  g.translate(cx, cy);
+  g.rotate(rot);
+  const moon = new Path2D();
+  moon.arc(0, 0, R, ha, Math.PI - ha, false);
+  moon.arc(0, -dd, ir, Math.PI - hb, hb, true);
+  moon.closePath();
+  const mg = g.createRadialGradient(R * 0.1, R * 0.5, R * 0.1, 0, R * 0.3, R * 1.0);
+  mg.addColorStop(0, '#E8603F');
+  mg.addColorStop(1, '#D9442B');
+  g.fillStyle = mg;
+  g.fill(moon);
+  g.lineWidth = W * 0.006;
+  g.lineJoin = 'round';
+  g.strokeStyle = '#7E1F14';
+  g.stroke(moon);
+  g.restore();
+
+  // 鷹（下から見上げた滑空のシルエット。右半分を作って左へ写す）
+  const wing = new Path2D();
+  wing.moveTo(8, -14);
+  wing.bezierCurveTo(50, -34, 100, -42, 150, -36);
+  wing.bezierCurveTo(185, -32, 215, -20, 240, 4);
+  // 指（初列風切）：先の尖った羽を切れ込みで分け、先端は5本
+  const seq = [[222, 8], [231, 26], [206, 20], [217, 43], [192, 33], [199, 58], [180, 44], [172, 70]];
+  wing.quadraticCurveTo(244, 6, 222, 8);
+  for (let i = 1; i < seq.length; i += 2) {
+    const n = seq[i - 1], t = seq[i], nx = seq[i + 1] || [170, 56];
+    wing.quadraticCurveTo(n[0] + 12, n[1] + 6, t[0], t[1]);
+    wing.quadraticCurveTo(t[0] - 14, t[1] - 8, nx[0], nx[1]);
+  }
+  wing.lineTo(166, 68);
+  wing.bezierCurveTo(140, 62, 100, 66, 70, 62);
+  wing.bezierCurveTo(50, 58, 34, 50, 14, 44);
+  wing.closePath();
+  const trail = new Path2D();
+  trail.moveTo(168, 66);
+  trail.bezierCurveTo(140, 60, 100, 64, 70, 60);
+  trail.bezierCurveTo(50, 56, 34, 48, 14, 42);
+
+  const hawk = new Path2D();
+  const bodyShape = (p) => {
+    p.ellipse(0, 10, 17, 44, 0, 0, Math.PI * 2);
+    p.moveTo(-14, 40);
+    p.lineTo(-38, 104);
+    p.quadraticCurveTo(0, 124, 38, 104);
+    p.lineTo(14, 40);
+    p.closePath();
+    p.moveTo(9, -26);
+    p.ellipse(0, -26, 10, 12, 0, 0, Math.PI * 2);
+  };
+  bodyShape(hawk);
+
+  g.save();
+  g.translate(W * 0.72, HY - H * 0.37);
+  g.rotate((-10 * Math.PI) / 180);
+  const sc = (W * 0.46) / 2 / 240;
+  g.scale(sc, sc);
+  g.fillStyle = '#1B1B1F';
+  g.strokeStyle = '#1B1B1F';
+  g.lineJoin = 'round';
+  g.lineWidth = 1.5;
+  for (const sx of [1, -1]) {
+    g.save();
+    g.scale(sx, 1);
+    g.fill(wing);
+    g.stroke(wing);
+    g.save();
+    g.clip(wing);
+    g.translate(0, -5);
+    g.strokeStyle = '#F2EFEA';
+    g.lineWidth = 2.6;
+    g.lineCap = 'round';
+    g.stroke(trail);
+    g.restore();
+    g.restore();
+  }
+  g.fill(hawk, 'nonzero');
+  // くちばし
+  g.beginPath();
+  g.moveTo(-4, -34);
+  g.lineTo(0, -46);
+  g.lineTo(4, -34);
+  g.closePath();
+  g.fill();
+  // 尾の羽の筋
+  g.strokeStyle = 'rgba(242,239,234,0.35)';
+  g.lineWidth = 1.6;
+  for (const k of [-1, 0, 1]) {
+    g.beginPath();
+    g.moveTo(k * 4, 60);
+    g.lineTo(k * 24, 108);
+    g.stroke();
+  }
+  g.restore();
+
+  // 地平線（細い生成りの横線）
+  g.fillStyle = '#F2EFEA';
+  const lh = Math.max(2, H * 0.006);
+  g.fillRect(W * 0.06, HY - lh / 2, W * 0.88, lh);
+}
+
+// 正面のテクスチャ：図柄に陰影を掛け合わせる（光の計算は線形空間。以前の「色×陰影」と同じ見え方）
+function makeFrontTexture() {
+  const W = 1024;
+  const H = Math.round((W * BHF) / BW);
+  const [c, g] = canvasOf(W, H);
+  drawFrontArt(g, W, H);
+  const shade = makeFrontShade(W, H).getContext('2d').getImageData(0, 0, W, H);
+  const art = g.getImageData(0, 0, W, H);
+  const toLin = new Float32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const s = i / 255;
+    toLin[i] = s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  }
+  const toSrgb = (l) => {
+    const s = l <= 0.0031308 ? l * 12.92 : 1.055 * Math.pow(l, 1 / 2.4) - 0.055;
+    return Math.max(0, Math.min(255, Math.round(s * 255)));
+  };
+  const a = art.data, b = shade.data;
+  for (let i = 0; i < a.length; i += 4) {
+    for (let k = 0; k < 3; k++) a[i + k] = toSrgb(toLin[a[i + k]] * toLin[b[i + k]]);
+  }
+  g.putImageData(art, 0, 0);
   return c;
 }
 
@@ -359,9 +513,10 @@ export async function createHand3D(container) {
   addMesh(box, new THREE.BoxGeometry(BW, BH, PT), cyan, 0, BH / 2, -BD / 2 + PT / 2);                     // 背面
   addMesh(box, new THREE.BoxGeometry(BW - 2 * PT, BH - 0.0006, 0.0003), white, 0, BH / 2, -BD / 2 + PT + 0.00015, false); // 背面の内張り
   const frontMat = cyan.clone();
-  frontMat.map = keep(tex(makeFrontShade(), true));
+  frontMat.color.set(0xffffff); // 色は図柄のテクスチャに焼き込む
+  frontMat.map = keep(tex(makeFrontTexture(), true));
   frontMat.bumpMap = null;
-  addMesh(box, new THREE.BoxGeometry(BW, BHF, PT), frontMat, 0, BHF / 2, BD / 2 - PT / 2);                // 正面（上から下へ光の当たり方の差、縁の明暗）
+  addMesh(box, new THREE.BoxGeometry(BW, BHF, PT), frontMat, 0, BHF / 2, BD / 2 - PT / 2);                // 正面（図柄入り。上から下へ光の当たり方の差、縁の明暗が図柄の上にも乗る）
   addMesh(box, new THREE.BoxGeometry(BW, PT, BD), cyan, 0, PT / 2, 0);                                     // 底
   addMesh(box, new THREE.BoxGeometry(BW - 2 * PT, 0.0004, BD - 2 * PT), white, 0, 0.0014, 0, false);       // 内側の底
 
