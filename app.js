@@ -3,7 +3,7 @@ import {
   formatTarget, paceDiff, formatPaceDiff, currentPack, activePack, elapsedText,
   formatDayLabel, formatTime, jstInputToTs, tsToJstInput, timeBand, packLeft,
 } from './calc.js';
-import { drawScene } from './art.js';
+import { drawScene } from './scene.js';
 import { drawHand } from './hand.js';
 
 // 画面の切り替え（T1）。
@@ -659,7 +659,7 @@ $('data-clear').addEventListener('click', () => {
   dataMessage('消去しました', false);
 });
 
-// ---- 起動演出（T13：画面遷移。絵は art.js） ----
+// ---- 起動演出（T13：画面遷移。遠景は scene.js、手元は hand3d.js / hand.js） ----
 const IGNITE_MS = 1500;       // タップから遠景へ切り替えるまで
 const SHORT_START_MS = 500;   // ?action=add：着火した瞬間から見せる
 const SHORT_MS = 600;         // ?action=add：見せる長さ
@@ -712,7 +712,8 @@ function layoutCanvas(c) {
   const cw = c.parent.clientWidth;
   const ch = c.parent.clientHeight;
   if (!cw || !ch) return;
-  const scale = Math.max(2, Math.floor(Math.min(cw / 80, ch / 140)));
+  // 遠景のドット絵：1ドット＝2 CSS px を基本にする（T15b。横 180〜200 ドット前後）
+  const scale = Math.max(2, Math.floor(Math.min(cw / 180, ch / 300)));
   const w = Math.ceil(cw / scale);
   const h = Math.ceil(ch / scale);
   c.w = w;
