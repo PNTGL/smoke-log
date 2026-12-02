@@ -7,6 +7,9 @@ import * as THREE from './vendor/three/three.module.min.js';
 import { RoundedBoxGeometry } from './vendor/three/RoundedBoxGeometry.js';
 import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
 
+// 一服の時間割（タップからのミリ秒）。app.js が遠景へ移るタイミングに使う
+export const TIMELINE = { total: 5800, skipTo: 4400, shortStart: 4300 };
+
 const HINT_H = 48; // 下端のヒント用の空き（CSS px）
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -380,6 +383,127 @@ function makeDot() {
   return c;
 }
 
+// 一服の演出に使う、たばこ・煙のテクスチャ
+function makeCigPaper() {
+  const [c, g] = canvasOf(512, 512);
+  g.fillStyle = '#f6f3ec';
+  g.fillRect(0, 0, 512, 512);
+  const r = rng(31);
+  for (let i = 0; i < 5000; i++) {
+    const v = 214 + Math.floor(r() * 36);
+    g.fillStyle = `rgba(${v},${v - 2},${v - 8},0.35)`;
+    g.fillRect(r() * 512, r() * 512, 1 + r() * 2, 1 + r() * 4);
+  }
+  g.fillStyle = 'rgba(190,184,170,0.55)'; // 巻紙の継ぎ目
+  g.fillRect(0, 0, 3, 512);
+  return c;
+}
+
+function makeCigCorkSide() {
+  const [c, g] = canvasOf(512, 256);
+  g.fillStyle = '#dca765';
+  g.fillRect(0, 0, 512, 256);
+  const r = rng(41);
+  for (let i = 0; i < 1400; i++) {
+    const x = r() * 512, y = r() * 256, a = 1 + r() * 2.6;
+    g.fillStyle = r() < 0.6 ? `rgba(120,70,28,${0.25 + r() * 0.4})` : `rgba(250,214,150,${0.25 + r() * 0.4})`;
+    g.beginPath();
+    g.ellipse(x, y, a * 1.3, a, r() * 3, 0, TAU);
+    g.fill();
+  }
+  g.fillStyle = 'rgba(255,255,255,0.35)'; // 巻紙との境目の細い線
+  g.fillRect(0, 0, 512, 3);
+  return c;
+}
+
+function makeTobacco() {
+  const [c, g] = canvasOf(256, 256);
+  g.fillStyle = '#4a2c14';
+  g.fillRect(0, 0, 256, 256);
+  const r = rng(51);
+  for (let i = 0; i < 900; i++) {
+    const k = r();
+    g.strokeStyle = k < 0.5 ? `rgba(${110 + r() * 40},${66 + r() * 30},28,0.8)` : `rgba(${40 + r() * 20},${22 + r() * 10},10,0.8)`;
+    g.lineWidth = 1 + r() * 2;
+    g.beginPath();
+    const x = r() * 256, y = r() * 256;
+    g.moveTo(x, y);
+    g.lineTo(x + (r() - 0.5) * 22, y + (r() - 0.5) * 22);
+    g.stroke();
+  }
+  return c;
+}
+
+function makeAshTex() {
+  const [c, g] = canvasOf(128, 64);
+  g.fillStyle = '#9a9a96';
+  g.fillRect(0, 0, 128, 64);
+  const r = rng(61);
+  for (let i = 0; i < 500; i++) {
+    const v = 90 + Math.floor(r() * 110);
+    g.fillStyle = `rgba(${v},${v},${v - 4},0.6)`;
+    g.fillRect(r() * 128, r() * 64, 1 + r() * 3, 1 + r() * 3);
+  }
+  return c;
+}
+
+function makeRingAlpha() {
+  const [c, g] = canvasOf(4, 128);
+  const gr = g.createLinearGradient(0, 128, 0, 0); // 下（先端側）が不透明
+  gr.addColorStop(0, '#fff');
+  gr.addColorStop(0.5, '#555');
+  gr.addColorStop(1, '#000');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 4, 128);
+  return c;
+}
+
+function makeEmberTex() {
+  const [c, g] = canvasOf(128, 128);
+  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, '#fff0b0');
+  gr.addColorStop(0.35, '#ff9a30');
+  gr.addColorStop(0.75, '#e03a10');
+  gr.addColorStop(1, '#5a1004');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 128, 128);
+  const r = rng(71);
+  for (let i = 0; i < 160; i++) {
+    g.fillStyle = r() < 0.5 ? 'rgba(255,220,120,0.35)' : 'rgba(90,20,6,0.35)';
+    g.beginPath();
+    g.arc(r() * 128, r() * 128, 1 + r() * 3, 0, TAU);
+    g.fill();
+  }
+  return c;
+}
+
+// ぼかしたノイズ入りの丸（煙のスプライト。1枚を使い回す）
+function makeSmoke() {
+  const S = 256;
+  const [c, g] = canvasOf(S, S);
+  const r = rng(81);
+  for (let i = 0; i < 46; i++) {
+    const a = r() * TAU;
+    const d = Math.sqrt(r()) * S * 0.28;
+    const x = S / 2 + Math.cos(a) * d, y = S / 2 + Math.sin(a) * d;
+    const rad = S * (0.12 + r() * 0.16);
+    const gr = g.createRadialGradient(x, y, 0, x, y, rad);
+    const k = 0.1 + r() * 0.16;
+    gr.addColorStop(0, `rgba(255,255,255,${k})`);
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, S, S);
+  }
+  g.globalCompositeOperation = 'destination-in'; // 縁をなめらかに消す
+  const m = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  m.addColorStop(0, 'rgba(0,0,0,1)');
+  m.addColorStop(0.55, 'rgba(0,0,0,0.8)');
+  m.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = m;
+  g.fillRect(0, 0, S, S);
+  return c;
+}
+
 // ---- 形 ----
 // 側面などの輪郭（z, y の多角形）を x 方向に厚み thk で押し出す（x を中心に -thk/2〜thk/2）
 function extrudeProfile(pts, thk) {
@@ -416,6 +540,16 @@ const TARGET = new THREE.Vector3(-0.004, 0.043, 0.0);
 const ELEV = (23 * Math.PI) / 180;
 const FOV = 32;
 
+// たばこ（一服用）
+const CIG_L = 0.083;
+const CIG_R = 0.0039;
+const CIG_FILTER = 0.025;
+const SMOKE_N = 52;  // 吐く煙
+const THIN_N = 14;   // 細い煙
+const easeIO = (u) => { const x = clamp(u, 0, 1); return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+const smooth = (u) => { const x = clamp(u, 0, 1); return x * x * (3 - 2 * x); };
+const bell = (t, c, w) => Math.exp(-(((t - c) / w) ** 2));
+
 export async function createHand3D(container) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   const canvas = renderer.domElement;
@@ -434,7 +568,7 @@ export async function createHand3D(container) {
   scene.background = new THREE.Color(BG);
   scene.fog = new THREE.Fog(BG, 0.62, 1.2);
 
-  const camera = new THREE.PerspectiveCamera(FOV, 0.5, 0.05, 3);
+  const camera = new THREE.PerspectiveCamera(FOV, 0.5, 0.005, 2);
 
   // 環境マップ（金属の映り込み用。控えめ）
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -585,6 +719,7 @@ export async function createHand3D(container) {
         m.castShadow = false;
         m.receiveShadow = true;
         m.userData.rank = row === 0 ? c : cols + c; // 手前の列の左から先に減る
+        m.userData.top = top;
         cigGroup.add(m);
         cigs.push(m);
       }
@@ -708,6 +843,87 @@ export async function createHand3D(container) {
   sparks.visible = false;
   scene.add(sparks);
 
+
+  // ---- 一服：浮き上がるたばこ（口側が原点、先端は -y 方向） ----
+  const hero = new THREE.Group();
+  hero.visible = false;
+  scene.add(hero);
+  const heroPaper = keep(new THREE.MeshStandardMaterial({
+    map: keep(tex(makeCigPaper(), true, [1, 1])), bumpMap: keep(tex(makeCigPaper(), false)), bumpScale: 0.4,
+    roughness: 0.9, envMapIntensity: 0.6,
+  }));
+  const heroCorkSide = keep(new THREE.MeshStandardMaterial({
+    map: keep(tex(makeCigCorkSide(), true)), roughness: 0.85, envMapIntensity: 0.4,
+  }));
+  const heroTobacco = keep(new THREE.MeshStandardMaterial({ map: keep(tex(makeTobacco(), true)), roughness: 1, envMapIntensity: 0.2 }));
+  const heroCapMouth = new THREE.MeshStandardMaterial({ map: corkTex, roughness: 0.9, envMapIntensity: 0.3 });
+  keep(heroCapMouth);
+  {
+    const fg = keep(new THREE.CylinderGeometry(CIG_R * 0.998, CIG_R * 0.998, CIG_FILTER, 40, 1));
+    const f = new THREE.Mesh(fg, [heroCorkSide, heroCapMouth, heroCorkSide]);
+    f.position.y = -CIG_FILTER / 2;
+    hero.add(f);
+    const pl = CIG_L - CIG_FILTER;
+    const pg = keep(new THREE.CylinderGeometry(CIG_R, CIG_R, pl, 40, 1));
+    const p = new THREE.Mesh(pg, [heroPaper, heroPaper, heroTobacco]);
+    p.position.y = -CIG_FILTER - pl / 2;
+    hero.add(p);
+  }
+  const ashMat = keep(new THREE.MeshStandardMaterial({ map: keep(tex(makeAshTex(), true)), roughness: 1, envMapIntensity: 0.3 }));
+  const ashGeo = keep(new THREE.CylinderGeometry(CIG_R * 1.1, CIG_R * 1.04, 1, 28, 1, true));
+  const ash = new THREE.Mesh(ashGeo, ashMat);
+  ash.visible = false;
+  hero.add(ash);
+  const emberTex = keep(tex(makeEmberTex(), true));
+  const emberMat = keep(new THREE.MeshStandardMaterial({
+    color: 0x220600, emissive: 0xff4a10, emissiveIntensity: 0,
+    roughness: 1, transparent: true, opacity: 0, depthWrite: false,
+  }));
+  const emberGeo = new THREE.SphereGeometry(CIG_R * 0.95, 28, 10, 0, TAU, Math.PI / 2, Math.PI / 2); // 先端の丸い熾火
+  emberGeo.scale(1, 0.7, 1);
+  keep(emberGeo);
+  const ember = new THREE.Mesh(emberGeo, emberMat);
+  ember.visible = false;
+  hero.add(ember);
+  // 吸ったとき、先端近くの巻紙が赤く透ける輪（後ろから見ても熾火が分かる）
+  const ringMat = keep(new THREE.MeshBasicMaterial({
+    color: 0xff2a08, alphaMap: keep(tex(makeRingAlpha(), false)), transparent: true, opacity: 0,
+    depthWrite: false, toneMapped: false,
+  }));
+  const ring = new THREE.Mesh(keep(new THREE.CylinderGeometry(CIG_R * 1.015, CIG_R * 1.015, 0.014, 28, 1, true)), ringMat);
+  ring.visible = false;
+  hero.add(ring);
+  const emberLight = new THREE.PointLight(0xff6a2a, 0, 0.3, 2);
+  scene.add(emberLight);
+  const emberGlowMat = keep(new THREE.SpriteMaterial({
+    map: glowMat.map, color: 0xff5a1a, transparent: true, opacity: 0, depthWrite: false,
+  }));
+  const emberGlow = new THREE.Sprite(emberGlowMat);
+  emberGlowMat.depthTest = false;
+  emberGlow.renderOrder = 5;
+  emberGlow.visible = false;
+  scene.add(emberGlow);
+
+  // ---- 煙（スプライトは同じテクスチャを使い回す） ----
+  const smokeTex = keep(tex(makeSmoke(), true));
+  const makeSmokePool = (n, depthTest, order) => {
+    const arr = [];
+    for (let i = 0; i < n; i++) {
+      const m = new THREE.SpriteMaterial({
+        map: smokeTex, color: 0xe6eaee, transparent: true, opacity: 0, depthWrite: false, depthTest, fog: false,
+      });
+      keep(m);
+      const sp = new THREE.Sprite(m);
+      sp.renderOrder = order;
+      sp.visible = false;
+      scene.add(sp);
+      arr.push(sp);
+    }
+    return arr;
+  };
+  const puffs = makeSmokePool(SMOKE_N, false, 20);
+  const thin = makeSmokePool(THIN_N, true, 6);
+
   // ライター上の座標をワールドへ
   const wheelWorld = new THREE.Vector3();
   const flameWorld = new THREE.Vector3();
@@ -751,8 +967,35 @@ export async function createHand3D(container) {
     const c1 = 1.1;
     const c3 = c1 + 1;
     const e = 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2); // 最後に小さく跳ねる ease-out
-    return LID_OPEN * e;
+    const open = LID_OPEN * e;
+    if (t < 3430) return open;
+    const w = clamp((t - 3430) / 90, 0, 1); // 3500 前後でパチンと閉じる
+    return open * (1 - w * w * w);
   };
+
+  // 一服の姿勢（カメラ前の座標で決める。x 右、y 上、-z 前）
+  const MOUTH = new THREE.Vector3(0, -0.027, -0.045);
+  const TIPDIR = new THREE.Vector3(0.002, 0.0241, -0.08).normalize();
+  const FLAME_GAP = 0.026;
+const FLAME_SIDE = 0.009; // 炎の根元は先端の右下。炎は先端へ傾いて届く
+  const qTmp = new THREE.Quaternion();
+  const qA = new THREE.Quaternion();
+  const qB = new THREE.Quaternion();
+  const qCam = new THREE.Quaternion();
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const vMouth = new THREE.Vector3();
+  const vTip = new THREE.Vector3();
+  const vAxis = new THREE.Vector3();
+  const vFlame = new THREE.Vector3();
+  const UP = new THREE.Vector3(0, 1, 0);
+  const DOWN = new THREE.Vector3(0, -1, 0);
+  const eul = new THREE.Euler();
+  const LIGHTER_REST = new THREE.Vector3(LIGHTER_X, 0, LIGHTER_Z);
+  const LIGHTER_REST_Q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.14, 0));
+  const slotTop = new THREE.Vector3();
+  const camLocal = (x, y, z, out) => out.set(x, y, z).applyMatrix4(camera.matrixWorld);
 
   function render(opts) {
     const o = opts || {};
@@ -763,26 +1006,92 @@ export async function createHand3D(container) {
     const left = Number.isFinite(o.left) ? o.left : 0;
     setCigs(left, size);
 
-    hinge.rotation.z = -lidAngle(t);
+    // カメラ（待機中はごくわずかに呼吸する）
+    const br = Math.sin((time / 4000) * TAU);
+    const br2 = Math.sin((time / 4000) * TAU + 1.3);
+    const d = camBase.d;
+    camera.position.set(TARGET.x + 0.0025 * br2, TARGET.y + Math.sin(ELEV) * d + 0.002 * br, TARGET.z + Math.cos(ELEV) * d);
+    camera.lookAt(TARGET);
+    camera.updateMatrixWorld();
+    qCam.copy(camera.quaternion);
 
-    // ホイール
+    // 今の1本（減る前にあった位置 = 次に空く位置）
+    let pulled = null;
+    if (igniting && cigs.length) {
+      const empty = cigs.length - clamp(Math.round(left), 0, cigs.length);
+      const rank = clamp(empty - 1, 0, cigs.length - 1);
+      pulled = cigs.find((m) => m.userData.rank === rank) || cigs[0];
+      pulled.visible = t < 500;
+    }
+
+    // ---- 時間の流れの量 ----
+    const push = smooth((t - 3600) / 800);                       // 一息吸うとき、わずかに寄る
+    const rise = easeIO((t - 500) / 800);                        // 箱から抜ける
+    const fly = easeIO((t - 1300) / 900);                        // たばこが口もとへ
+    const lfly = easeIO((t - 1300) / 900) * (1 - easeIO((t - 3000) / 500)); // ライターが寄って、戻る
+    const pull = Math.min(1, bell(t, 2340, 85) + bell(t, 2580, 85) + bell(t, 2820, 85)); // 吸い込み
+    const ign = smooth((t - 2560) / 120);                        // 先端に火が移る
+    const inhale = smooth((t - 3600) / 600) * (1 - smooth((t - 4400) / 700));
+    const heatPre = 0.55 * pull + 0.12 * smooth((t - 2250) / 300);
+    const heatIgn = 0.5 + 0.15 * smooth((t - 2700) / 300) + 0.5 * inhale + 0.25 * pull;
+    const heat = t < 2200 ? 0 : clamp(heatPre * (1 - ign) + heatIgn * ign, 0, 1.25);
+    const ashLen = t < 2560 ? 0 : 0.0006 * ign + 0.003 * smooth((t - 3600) / 900);
+
+    // ---- カメラ前のたばこの姿勢 ----
+    vMouth.copy(MOUTH);
+    vMouth.z += 0.01 * push;
+    vTip.copy(vMouth).addScaledVector(TIPDIR, CIG_L + ashLen);
+    const tipLocalZ = vTip.z;
+
+    // ---- ライター ----
+    hinge.rotation.z = -lidAngle(t);
     const spin = t < 300 ? 0 : easeOut((t - 300) / 80);
     wheel.rotation.z = -0.4 + spin * 1.6 * Math.PI;
 
+    // 口もとの姿勢（炎の根元を、先端の真下に合わせる）
+    vA.set(vTip.x + FLAME_SIDE, vTip.y - FLAME_GAP, tipLocalZ + 0.001); // 炎の根元（カメラ座標）
+    eul.set(0.12, -0.32, 0.5);
+    qA.setFromEuler(eul);
+    qB.copy(qCam).multiply(qA);
+    vB.set(CHIM_X, FLAME_BASE_Y, 0).applyQuaternion(qB);
+    camLocal(vA.x, vA.y, vA.z, vC);
+    vC.sub(vB); // 口もとでのライターの位置
+    if (lfly > 0.0001) {
+      lighter.position.lerpVectors(LIGHTER_REST, vC, lfly);
+      lighter.position.y += Math.sin(Math.PI * clamp(lfly, 0, 1)) * 0.02;
+      lighter.quaternion.slerpQuaternions(LIGHTER_REST_Q, qB, lfly);
+    } else {
+      lighter.position.copy(LIGHTER_REST);
+      lighter.quaternion.copy(LIGHTER_REST_Q);
+    }
+    lighter.updateMatrixWorld(true);
+    flameWorld.set(CHIM_X, FLAME_BASE_Y, 0).applyMatrix4(lighter.matrixWorld);
+
     // 炎
-    const u = t < 380 ? 0 : easeOut((t - 380) / 120);
+    const u = t < 380 ? 0 : t >= 3500 ? 1 - clamp((t - 3500) / 40, 0, 1) : easeOut((t - 380) / 120);
     const ts = time / 1000;
     const hv = 1 + 0.06 * (Math.sin(time / 61) * 0.5 + Math.sin(time / 37 + 0.8) * 0.3 + Math.sin(time / 23 + 2) * 0.2);
+    const near = lfly;
     flame.visible = u > 0.001;
+    flameMat.depthTest = near < 0.2; // 口もとでは、炎をたばこの手前に重ねて見せる
+    glowMat.depthTest = near < 0.2;
+    flameMat.blending = near < 0.2 ? THREE.AdditiveBlending : THREE.NormalBlending;
     if (flame.visible) {
+      flame.position.copy(flameWorld);
       flame.quaternion.copy(camera.quaternion);
-      flame.scale.set(0.4 + 0.6 * u, u * hv, 1);
+      flame.rotateZ((0.33 + 0.12 * pull) * near);
+      const stretch = 1 + 0.3 * pull * near;
+      flame.scale.set((0.4 + 0.6 * u) * (1 - 0.12 * pull * near), u * hv * stretch, 1);
       flameMat.uniforms.uTime.value = ts;
       flameMat.uniforms.uAmt.value = u;
     }
     const flick = 0.9 + 0.1 * (Math.sin(time / 53) * 0.5 + Math.sin(time / 31 + 1.1) * 0.3 + Math.sin(time / 17 + 2.3) * 0.2) + 0.04 * Math.sin(time / 130);
-    flameLight.intensity = u * 0.022 * flick;
-    glowMat.opacity = u * 0.3 * flick;
+    flameLight.position.set(flameWorld.x, flameWorld.y + 0.012, flameWorld.z + 0.006);
+    flameLight.position.addScaledVector(vAxis.set(0, 1, 0).applyQuaternion(qCam), 0.004 * near);
+    flameLight.intensity = u * 0.022 * flick * (1 - 0.65 * near + 0.3 * pull * near);
+    glow.position.set(flameWorld.x, flameWorld.y + 0.012, flameWorld.z + 0.004);
+    glow.scale.setScalar(0.07 - 0.04 * near);
+    glowMat.opacity = u * (0.3 - 0.22 * near) * flick;
     glow.visible = u > 0.001;
     campfire.intensity = 0.05 * (0.9 + 0.1 * Math.sin(time / 900) + 0.05 * Math.sin(time / 310 + 1));
 
@@ -797,7 +1106,7 @@ export async function createHand3D(container) {
           spCol[i * 3] = spCol[i * 3 + 1] = spCol[i * 3 + 2] = 0;
           continue;
         }
-        const ang = ((-10 + hash(i + 40) * 150) * Math.PI) / 180 + Math.PI / 2 * 0; // 上〜左上〜右上へ
+        const ang = ((-10 + hash(i + 40) * 150) * Math.PI) / 180;
         const sp = 0.12 + hash(i + 60) * 0.28;
         const vx = -Math.cos(ang) * sp * 0.9;
         const vy = Math.sin(ang) * sp * 0.8 + 0.05;
@@ -815,13 +1124,100 @@ export async function createHand3D(container) {
       spGeo.attributes.color.needsUpdate = true;
     }
 
-    // カメラ（待機中はごくわずかに呼吸する）
-    const br = Math.sin((time / 4000) * TAU);
-    const br2 = Math.sin((time / 4000) * TAU + 1.3);
-    const d = camBase.d;
-    camera.position.set(TARGET.x + 0.0025 * br2, TARGET.y + Math.sin(ELEV) * d + 0.002 * br, TARGET.z + Math.cos(ELEV) * d);
-    camera.lookAt(TARGET);
-    camera.updateMatrixWorld();
+    // ---- たばこ本体 ----
+    hero.visible = t >= 500 && !!pulled;
+    if (hero.visible) {
+      // 箱の中の位置（口側の先端）
+      box.updateMatrixWorld(true);
+      slotTop.set(pulled.position.x, pulled.userData.top, pulled.position.z);
+      box.localToWorld(slotTop);
+      vA.copy(slotTop);
+      vA.y += 0.11 * rise; // すっと浮き上がる
+      qA.setFromAxisAngle(vB.set(0, 0, 1), 0.16 * rise).multiply(qTmp.setFromAxisAngle(vC.set(1, 0, 0), -0.1 * rise));
+      // 口もとの姿勢
+      camLocal(vMouth.x, vMouth.y, vMouth.z, vB);
+      vAxis.copy(TIPDIR).transformDirection(camera.matrixWorld).normalize();
+      qB.setFromUnitVectors(DOWN, vAxis);
+      if (fly > 0) {
+        hero.position.lerpVectors(vA, vB, fly);
+        hero.position.y += Math.sin(Math.PI * fly) * 0.035;
+        hero.quaternion.slerpQuaternions(qA, qB, fly);
+      } else {
+        hero.position.copy(vA);
+        hero.quaternion.copy(qA);
+      }
+      hero.updateMatrixWorld(true);
+      // 先端：ふだんは葉の断面、火がつくと灰と熾火
+      ash.visible = ashLen > 0.0002;
+      if (ash.visible) {
+        ash.scale.set(1, ashLen, 1);
+        ash.position.y = -CIG_L - ashLen / 2;
+      }
+      ring.visible = heat > 0.01;
+      if (ring.visible) {
+        ring.position.y = -CIG_L + 0.007 - 0.0005;
+        ringMat.opacity = clamp(heat * 0.9, 0, 1);
+      }
+      ember.visible = heat > 0.01;
+      if (ember.visible) {
+        ember.position.y = -CIG_L - ashLen - 0.0001;
+        emberMat.opacity = clamp(heat * 3, 0, 1);
+        emberMat.emissiveIntensity = heat * 3.2;
+        emberMat.emissive.setRGB(1, 0.2 + 0.35 * clamp(heat, 0, 1), 0.04 + 0.12 * clamp(heat - 0.6, 0, 1));
+      }
+    }
+
+    // 熾火の光と芯のにじみ
+    if (hero.visible && heat > 0.01) {
+      hero.updateMatrixWorld(true);
+      vA.set(0, -CIG_L - ashLen, 0).applyMatrix4(hero.matrixWorld);
+      vAxis.set(0, -1, 0).transformDirection(hero.matrixWorld).normalize();
+      emberLight.position.copy(vA).addScaledVector(vAxis, 0.006);
+      emberLight.intensity = heat * 0.0009;
+      emberGlow.visible = true;
+      emberGlow.position.copy(vA).addScaledVector(vAxis, 0.001);
+      emberGlow.scale.setScalar(0.016 + 0.022 * heat);
+      emberGlowMat.opacity = clamp(heat * 0.55, 0, 0.7);
+    } else {
+      emberLight.intensity = 0;
+      emberGlow.visible = false;
+    }
+
+    // ---- 細い煙（火が移ってから、先端からゆらゆら立ちのぼる） ----
+    for (let i = 0; i < THIN_N; i++) {
+      const sp = thin[i];
+      const age = (t - 2650 - i * 190) / 2800;
+      if (!hero.visible || age < 0) { sp.visible = false; continue; }
+      const k = age - Math.floor(age);
+      const fadeAll = 1 - smooth((t - 5000) / 700);
+      const a = k * 2.8;
+      sp.visible = fadeAll > 0.01;
+      vA.set(0, -CIG_L - ashLen, 0).applyMatrix4(hero.matrixWorld);
+      const sway = Math.sin(a * 2.2 + i * 1.7) * 0.004 * k;
+      vB.set(sway + (hash(i + 5) - 0.5) * 0.002, 0, 0).applyQuaternion(qCam);
+      sp.position.set(vA.x + vB.x, vA.y + 0.032 * a + vB.y, vA.z + vB.z);
+      sp.scale.setScalar(0.005 + 0.02 * k);
+      sp.material.rotation = i + a * 0.4;
+      sp.material.opacity = 0.2 * Math.sin(Math.PI * Math.min(1, k * 1.15)) * Math.min(1, heat * 2) * fadeAll;
+    }
+
+    // ---- 吐く煙（口もとから手前・上へ広がり、画面を覆う） ----
+    for (let i = 0; i < SMOKE_N; i++) {
+      const sp = puffs[i];
+      const s0 = 4400 + hash(i + 100) * 650;
+      const age = (t - s0) / 1000;
+      if (!igniting || age < 0) { sp.visible = false; continue; }
+      sp.visible = true;
+      const h1 = hash(i + 200), h2 = hash(i + 300), h3 = hash(i + 400);
+      const vz = 0.05 + 0.1 * h1;
+      const x = (h2 - 0.5) * 0.008 + (h3 - 0.5) * 0.05 * age + Math.sin(age * 1.3 + i) * 0.006 * age;
+      const y = -0.03 + 0.03 * age * (0.5 + h1) + (h2 - 0.5) * 0.004 + 0.012 * age * age;
+      const z = -0.04 - vz * age - 0.03 * h3;
+      camLocal(x, y, z, sp.position);
+      sp.scale.setScalar(0.02 + age * (0.17 + 0.12 * h1) + 0.03 * h3);
+      sp.material.rotation = h2 * TAU + age * (h1 - 0.5) * 1.2;
+      sp.material.opacity = 0.13 * smooth(age / 0.35) * (1 - 0.3 * smooth((age - 2.2) / 1.2));
+    }
 
     renderer.render(scene, camera);
   }

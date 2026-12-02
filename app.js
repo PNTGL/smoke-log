@@ -664,6 +664,7 @@ const IGNITE_MS = 1500;       // タップから遠景へ切り替えるまで
 const SHORT_START_MS = 500;   // ?action=add：着火した瞬間から見せる
 const SHORT_MS = 600;         // ?action=add：見せる長さ
 const FADE_MS = 200;
+const FADE_MS_3D = 700;      // 3D：煙が晴れるように
 const FRAME_MS = 100;         // 約10fps
 const RESUME_MS = 60000;
 
@@ -676,6 +677,10 @@ const canvases = {
 const hand = { shown: false, phase: 'idle', startedAt: 0, offset: 0, duration: 0, token: 0 };
 let hand3d = null;        // 3D の手元画面（T14c）。使えなければ null のまま 2D（hand.js）で描く
 let hand3dTried = false;
+let hand3dReady = null;   // tryHand3D の完了待ち
+let timeline = null;      // 3D のときの時間割（hand3d.js の TIMELINE）
+let leaveTimer = 0;
+let closeSoundTimer = 0;
 let frameNo = 0;
 let lastDraw = 0;
 let rafId = 0;
@@ -787,9 +792,15 @@ function relayout() {
 }
 
 // 3D を試す。できたら 3D の canvas を #hand に入れて 2D の canvas を隠す。失敗したら 2D のまま
-async function tryHand3D() {
-  if (hand3dTried) return;
-  hand3dTried = true;
+function tryHand3D() {
+  if (!hand3dReady) {
+    hand3dTried = true;
+    hand3dReady = loadHand3D();
+  }
+  return hand3dReady;
+}
+
+async function loadHand3D() {
   let h3 = null;
   try {
     const mod = await import('./hand3d.js');
@@ -798,6 +809,7 @@ async function tryHand3D() {
       e.preventDefault();
       if (hand3d !== h3) return;
       hand3d = null;
+      timeline = null;
       h3.canvas.remove();
       canvases.hand.el.style.display = '';
       canvases.hand.w = 0;
@@ -810,12 +822,14 @@ async function tryHand3D() {
     canvases.hand.el.after(h3.canvas);
     canvases.hand.el.style.display = 'none';
     hand3d = h3;
+    timeline = mod.TIMELINE;
     canvases.hand.w = 0;
     drawAll(performance.now());
     ensureLoop();
   } catch {
     if (h3) { try { h3.dispose(); } catch { /* 無視 */ } }
     hand3d = null;
+    timeline = null;
   }
 }
 
@@ -837,31 +851,44 @@ function showHand(phase, offset = 0, duration = 0) {
 
 function leaveHand(fade) {
   const token = ++hand.token;
+  clearTimeout(leaveTimer);
+  clearTimeout(closeSoundTimer);
+  const fadeMs = hand3d && timeline ? FADE_MS_3D : FADE_MS;
   const done = () => {
     if (token !== hand.token) return;
     hand.shown = false;
     hand.phase = 'idle';
     handEl.hidden = true;
     handEl.classList.remove('is-fading');
+    handEl.style.transitionDuration = '';
     showScreen('screen-home');
     drawAll(performance.now());
     ensureLoop();
   };
   showScreen('screen-home');
   if (fade) {
+    handEl.style.transitionDuration = `${fadeMs}ms`;
     handEl.classList.add('is-fading');
-    setTimeout(done, FADE_MS);
+    setTimeout(done, fadeMs);
   } else {
     done();
   }
 }
 
+// 遠景へ移るタイマーを、いまの演出位置（hand.offset + 経過）から組み直す
+function scheduleLeave(fade) {
+  clearTimeout(leaveTimer);
+  const token = hand.token;
+  const remain = hand.duration - (hand.offset + (performance.now() - hand.startedAt));
+  leaveTimer = setTimeout(() => {
+    if (token === hand.token) leaveHand(fade);
+  }, Math.max(0, remain));
+}
+
 function startIgniting(offset, duration, fade) {
   showHand('igniting', offset, duration);
-  const token = hand.token;
-  setTimeout(() => {
-    if (token === hand.token) leaveHand(fade);
-  }, duration);
+  hand.fade = fade;
+  scheduleLeave(fade);
 }
 
 function playIgniteSound() {
@@ -902,11 +929,53 @@ function playIgniteSound() {
   }
 }
 
+// 蓋を閉じる「パチン」（短い金属音）
+function playCloseSound() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = audioCtx || new AC();
+    audioCtx.resume?.();
+    const t0 = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(3200, t0);
+    osc.frequency.exponentialRampToValueAtTime(1800, t0 + 0.03);
+    const og = audioCtx.createGain();
+    og.gain.setValueAtTime(0.09, t0);
+    og.gain.exponentialRampToValueAtTime(0.001, t0 + 0.04);
+    osc.connect(og).connect(audioCtx.destination);
+    osc.start(t0);
+    osc.stop(t0 + 0.05);
+  } catch {
+    // 音が出せなくても記録には影響させない
+  }
+}
+
 function handTap() {
-  if (!hand.shown || hand.phase !== 'idle') return; // igniting 中は無視（二重記録しない）
-  if (state.settings.sound) playIgniteSound();
+  if (!hand.shown) return;
+  if (hand.phase === 'igniting') {
+    // 3D の一服の途中でタップしたら、吐く煙まで飛ばす（二重記録はしない）
+    if (!hand3d || !timeline) return;
+    const t = hand.offset + (performance.now() - hand.startedAt);
+    if (t >= timeline.skipTo) return;
+    hand.offset = timeline.skipTo;
+    hand.startedAt = performance.now();
+    clearTimeout(closeSoundTimer);
+    scheduleLeave(hand.fade);
+    return;
+  }
+  if (hand.phase !== 'idle') return;
+  const long = !!(hand3d && timeline);
+  if (state.settings.sound) {
+    playIgniteSound();
+    if (long) {
+      clearTimeout(closeSoundTimer);
+      closeSoundTimer = setTimeout(playCloseSound, 3500);
+    }
+  }
   recordOne();
-  startIgniting(0, IGNITE_MS, true);
+  startIgniting(0, long ? timeline.total : IGNITE_MS, true);
 }
 
 let press = null;
@@ -920,7 +989,12 @@ handEl.addEventListener('pointerup', (e) => {
   const dx = e.clientX - press.x;
   const dy = e.clientY - press.y;
   press = null;
-  if (!hand.shown || hand.phase !== 'idle') return;
+  if (!hand.shown) return;
+  if (hand.phase === 'igniting') {
+    if (Math.abs(dx) < 30 && Math.abs(dy) < 30) handTap(); // 一服の途中：吐く煙へ飛ばす（3D のみ）
+    return;
+  }
+  if (hand.phase !== 'idle') return;
   if (dy >= 60 && dy > Math.abs(dx)) {
     leaveHand(false); // 記録せずに遠景へ
   } else if (Math.abs(dx) < 30 && Math.abs(dy) < 30) {
@@ -975,7 +1049,20 @@ document.addEventListener('visibilitychange', () => {
 animOn = state.settings.animation;
 document.body.classList.toggle('anim-on', animOn);
 if (animOn) {
-  if (addedByAction) startIgniting(SHORT_START_MS, SHORT_MS, true);
-  else showHand('idle');
+  if (addedByAction) {
+    // 3D が使えるか分かってから、短縮版の長さを決める（待つ間はタップを受けない 'wait'）
+    showHand('wait');
+    let started = false;
+    const go = () => {
+      if (started) return;
+      started = true;
+      if (hand3d && timeline) startIgniting(timeline.shortStart, timeline.total, true);
+      else startIgniting(SHORT_START_MS, SHORT_MS, true);
+    };
+    tryHand3D().then(go, go);
+    setTimeout(go, 1500);
+  } else {
+    showHand('idle');
+  }
 }
 ensureLoop();
