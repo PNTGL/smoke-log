@@ -1,5 +1,5 @@
 // 遠景シーン（T15b）。DOM・localStorage・Date.now() は触らない。
-// drawScene(ctx, w, h, { band, frame }) だけを公開する。
+// drawScene(ctx, w, h, { band, frame, smoke }) だけを公開する。
 // 動かない部分（空・地形・近景の岩）は (band, w, h) ごとに一度だけ OffscreenCanvas に描いて使い回し、
 // 毎フレームは動く部分（雲・星の瞬き・霞・人物・炎・煙）だけを描く。
 
@@ -1200,10 +1200,48 @@ function paintCamp(Z, frame) {
   }
 }
 
-function paintDyn(Z, frame) {
+// ---------- 人物の煙（最後の記録から9分間） ----------
+const SMOKE_MS = 540000;
+const BREATH_COL = { morning: '#F4F2EC', day: '#FAFAF6', evening: '#FFF0DA', night: '#D6E2F6' };
+// (ox, oy) は口元。hgt は筋の高さ。smoke は経過ミリ秒。
+function breathSmoke(band, frame, smoke, ox, oy, hgt, dir = 1) {
+  const rem = SMOKE_MS - smoke;
+  const f = clampN(rem / 60000, 0, 1); // 最後の1分でゆっくり消える
+  const g = 1 - 0.3 * clampN(smoke / SMOKE_MS, 0, 1); // 9分かけて少しずつ薄く
+  const n = Math.round(14 * g * f);
+  const col = BREATH_COL[band] || BREATH_COL.day;
+  const amp = hgt > 12 ? 1.4 : 0.8;
+  for (let i = 0; i < n; i++) {
+    const L = Math.round(hgt * (hgt > 12 ? 0.9 : 1.4)) + Math.floor(hs(i, 91) * 4);
+    const p = ((frame + Math.floor(hs(i, 92) * L)) % L) / L;
+    const ph = hs(i, 93) * 6.28;
+    const x = ox + dir * p * (hgt > 12 ? 2.5 + hs(i, 94) * 2.5 : 0.8 + hs(i, 94) * 1.2) + Math.sin(p * 5 + ph) * amp * (0.3 + p);
+    const y = oy - p * hgt;
+    const a = (hgt > 12 ? 0.42 + 0.1 * hs(i, 95) : 0.36 + 0.16 * hs(i, 95)) * (1 - p * p * 0.8) * (0.5 + 0.5 * g * f) * (p < 0.08 ? p / 0.08 : 1);
+    if (a < 0.02) continue;
+    R(rgba(col, a), x, y, 1, 1);
+  }
+}
+function paintBreath(Z, frame, smoke) {
+  const { h, band } = Z;
+  if (!Z.near) {
+    const yf = Math.round(h * 0.645);
+    const x = Math.round(Z.roadX(yf)) - 3;
+    breathSmoke(band, frame, smoke, x + 4, yf - 7, 10);
+  } else if (band === 'evening') {
+    breathSmoke(band, frame, smoke, Z.fx + 12 + 4, Z.fy - 26 + 9, 24, -1);
+  } else {
+    const br = Math.floor(frame / 12) % 4;
+    const u = br === 1 || br === 2 ? 1 : 0;
+    breathSmoke(band, frame, smoke, Z.fx + 12 + 29, Z.fy + 3 - 8 - u, 24);
+  }
+}
+
+function paintDyn(Z, frame, smoke) {
   paintHazeDyn(Z, frame);
   if (Z.near) paintCamp(Z, frame);
   else paintTraveler(Z, frame);
+  if (typeof smoke === 'number' && smoke >= 0 && smoke < SMOKE_MS) paintBreath(Z, frame, smoke);
 }
 
 // ---------- キャッシュと公開関数 ----------
@@ -1230,7 +1268,7 @@ function getLayers(band, w, h) {
   return e;
 }
 
-export function drawScene(ctx, w, h, { band, frame } = {}) {
+export function drawScene(ctx, w, h, { band, frame, smoke } = {}) {
   if (!BANDS[band]) band = 'day';
   frame = frame | 0;
   ctx.globalAlpha = 1;
@@ -1248,7 +1286,7 @@ export function drawScene(ctx, w, h, { band, frame } = {}) {
       ctx.drawImage(layers.land, 0, Z.hz - 2, w, 4, sh ? 1 : -1, Z.hz - 2, w, 4);
       ctx.drawImage(layers.land, 0, Z.hz + 8, w, 3, sh ? -1 : 1, Z.hz + 8, w, 3);
     }
-    paintDyn(Z, frame);
+    paintDyn(Z, frame, smoke);
   } else {
     const Z = geom(band, w, h);
     G = ctx;
@@ -1256,6 +1294,6 @@ export function drawScene(ctx, w, h, { band, frame } = {}) {
     paintStarsDyn(Z, frame);
     paintCloudsDyn(Z, frame);
     paintStaticLand(Z);
-    paintDyn(Z, frame);
+    paintDyn(Z, frame, smoke);
   }
 }

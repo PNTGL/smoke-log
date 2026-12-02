@@ -756,7 +756,10 @@ function drawAll(now) {
     const c = canvases.scene;
     if (!c.w) layoutCanvas(c);
     if (c.w) {
-      drawScene(c.el.getContext('2d'), c.w, c.h, { band: timeBand(new Date().getHours()), frame: frameNo });
+      const last = state.records.length ? state.records[state.records.length - 1].ts : null;
+      const since = last === null ? null : Date.now() - last;
+      const smoke = since !== null && since >= 0 && since < 540000 ? since : null;
+      drawScene(c.el.getContext('2d'), c.w, c.h, { band: timeBand(new Date().getHours()), frame: frameNo, smoke });
     }
   }
 }
