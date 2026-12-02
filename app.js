@@ -681,6 +681,10 @@ const hand = { shown: false, phase: 'idle', startedAt: 0, offset: 0, duration: 0
 let hand3d = null;        // 3D の手元画面（T14c）。使えなければ null のまま 2D（hand.js）で描く
 let hand3dTried = false;
 let hand3dReady = null;   // tryHand3D の完了待ち
+let hand3dFailed = false; // 3D が使えないと分かった（WebGL なし・import 失敗・コンテキスト喪失）
+let hand3dStart = 0;      // 3D の読み込みを始めた時刻
+let hand3dLate = null;    // 準備が1500ms より遅れて出来た 3D（一服の途中でなければ取り入れる）
+const HAND3D_WAIT_MS = 1500; // 3D の準備を待つ上限。これを過ぎたら 2D で描く
 let timeline = null;      // 3D のときの時間割（hand3d.js の TIMELINE）
 let leaveTimer = 0;
 let closeSoundTimer = 0;
@@ -754,7 +758,14 @@ function drawAll(now) {
       const t = hand.phase === 'igniting' ? hand.offset + (now - hand.startedAt) : null;
       if (hand3d) {
         hand3d.render({ t, phase: hand.phase, left, size, time: now });
+      } else if (hand3dPending()) {
+        // 3D の準備中は 2D を描かず、暗い背景だけ見せる
+        if (c.drawn) {
+          c.el.getContext('2d').clearRect(0, 0, c.el.width, c.el.height);
+          c.drawn = false;
+        }
       } else {
+        c.drawn = true;
         const g = c.el.getContext('2d');
         g.setTransform(c.dpr, 0, 0, c.dpr, 0, 0);
         drawHand(g, c.w, c.h, { t, phase: hand.phase, left, size, time: now });
@@ -794,10 +805,16 @@ function relayout() {
   drawAll(performance.now());
 }
 
+// 3D の準備中か（まだ失敗とも完了とも分からず、待つ上限の1500ms 以内）
+function hand3dPending() {
+  return !hand3d && !hand3dFailed && hand3dReady !== null && performance.now() - hand3dStart < HAND3D_WAIT_MS;
+}
+
 // 3D を試す。できたら 3D の canvas を #hand に入れて 2D の canvas を隠す。失敗したら 2D のまま
 function tryHand3D() {
   if (!hand3dReady) {
     hand3dTried = true;
+    hand3dStart = performance.now();
     hand3dReady = loadHand3D();
   }
   return hand3dReady;
@@ -812,6 +829,7 @@ async function loadHand3D() {
       e.preventDefault();
       if (hand3d !== h3) return;
       hand3d = null;
+      hand3dFailed = true;
       timeline = null;
       h3.canvas.remove();
       canvases.hand.el.style.display = '';
@@ -822,22 +840,39 @@ async function loadHand3D() {
     h3.canvas.style.position = 'absolute';
     h3.canvas.style.left = '0';
     h3.canvas.style.top = '0';
+    h3.canvas.style.opacity = '0';
     canvases.hand.el.after(h3.canvas);
-    canvases.hand.el.style.display = 'none';
-    hand3d = h3;
-    timeline = mod.TIMELINE;
-    canvases.hand.w = 0;
-    drawAll(performance.now());
-    ensureLoop();
+    if (performance.now() - hand3dStart < HAND3D_WAIT_MS || hand.phase !== 'igniting') {
+      adoptHand3D(h3, mod.TIMELINE);
+    } else {
+      hand3dLate = { h3, tl: mod.TIMELINE }; // 2D の演出の途中。次に手元画面を開くときに使う
+    }
   } catch {
     if (h3) { try { h3.dispose(); } catch { /* 無視 */ } }
     hand3d = null;
+    hand3dFailed = true;
     timeline = null;
+    drawAll(performance.now());
   }
+}
+
+// できた 3D を使い始める。canvas は暗い背景から 250ms でフェードインさせる
+function adoptHand3D(h3, tl) {
+  hand3dLate = null;
+  canvases.hand.el.style.display = 'none';
+  hand3d = h3;
+  timeline = tl;
+  canvases.hand.w = 0;
+  drawAll(performance.now());
+  ensureLoop();
+  void h3.canvas.offsetWidth;
+  h3.canvas.style.transition = 'opacity 250ms ease-out';
+  h3.canvas.style.opacity = '1';
 }
 
 function showHand(phase, offset = 0, duration = 0) {
   tryHand3D();
+  if (hand3dLate && phase !== 'igniting') adoptHand3D(hand3dLate.h3, hand3dLate.tl);
   hand.token++;
   hand.shown = true;
   hand.phase = phase;
@@ -972,16 +1007,38 @@ function handTap() {
     return;
   }
   if (hand.phase !== 'idle') return;
-  const long = !!(hand3d && timeline);
-  if (state.settings.sound) {
-    playIgniteSound();
-    if (long) {
-      clearTimeout(closeSoundTimer);
-      closeSoundTimer = setTimeout(playCloseSound, 3500);
-    }
+  if (state.settings.sound) playIgniteSound();
+  pendingUndoId = recordOne().id; // 記録はタップの瞬間に行う
+  if (hand3dPending()) {
+    // 3D の準備中：準備ができるのを（最大 1500ms）待ってから、一服を t=0 から流す。待つ間の 'wait' はタップを受けない
+    showHand('wait');
+    whenHand3DSettled(() => beginIgnite(0));
+    return;
   }
-  pendingUndoId = recordOne().id;
-  startIgniting(0, long ? timeline.total : IGNITE_MS, true);
+  beginIgnite(0);
+}
+
+// 3D の準備ができる／だめと分かる／待つ上限に来る、のどれか早いほうで一度だけ cb を呼ぶ（演出が替わっていたら呼ばない）
+function whenHand3DSettled(cb) {
+  const token = hand.token;
+  let done = false;
+  const go = () => {
+    if (done) return;
+    done = true;
+    if (token !== hand.token || hand.phase !== 'wait') return;
+    cb();
+  };
+  tryHand3D().then(go, go);
+  setTimeout(go, Math.max(0, HAND3D_WAIT_MS - (performance.now() - hand3dStart)));
+}
+
+function beginIgnite(offset) {
+  const long = !!(hand3d && timeline);
+  if (long && state.settings.sound) {
+    clearTimeout(closeSoundTimer);
+    closeSoundTimer = setTimeout(playCloseSound, 3500);
+  }
+  startIgniting(long ? offset : 0, long ? timeline.total : IGNITE_MS, true);
 }
 
 let press = null;
@@ -1055,18 +1112,14 @@ document.addEventListener('visibilitychange', () => {
 animOn = state.settings.animation;
 document.body.classList.toggle('anim-on', animOn);
 if (animOn) {
+  tryHand3D(); // 3D の読み込みは、手元画面を出すより前に始める
   if (addedByAction) {
     // 3D が使えるか分かってから、短縮版の長さを決める（待つ間はタップを受けない 'wait'）
     showHand('wait');
-    let started = false;
-    const go = () => {
-      if (started) return;
-      started = true;
+    whenHand3DSettled(() => {
       if (hand3d && timeline) startIgniting(timeline.shortStart, timeline.total, true);
       else startIgniting(SHORT_START_MS, SHORT_MS, true);
-    };
-    tryHand3D().then(go, go);
-    setTimeout(go, 1500);
+    });
   } else {
     showHand('idle');
   }

@@ -528,6 +528,8 @@ const LW = 0.038;
 const LH = 0.040;
 const LD = 0.013;
 const LID_H = 0.017;
+const LID_WAIT = (80 * Math.PI) / 180; // 箱のふたの待機角度
+const LID_BACK = (160 * Math.PI) / 180; // たばこを出すとき、後ろへ倒しきった角度
 const LID_OPEN = (165 * Math.PI) / 180;
 
 const BOX_X = -0.04;
@@ -676,7 +678,7 @@ export async function createHand3D(container) {
   // フリップトップのふた（背面の上端が軸。上面・正面・左右の三角の側面）
   const lidPivot = new THREE.Group();
   lidPivot.position.set(0, BH, -BD / 2);
-  lidPivot.rotation.x = -(80 * Math.PI) / 180;
+  lidPivot.rotation.x = -LID_WAIT;
   box.add(lidPivot);
   {
     const LWd = BW + 0.0016;
@@ -1029,9 +1031,10 @@ export async function createHand3D(container) {
 
     // ---- 時間の流れの量 ----
     const push = smooth((t - 3600) / 800);                       // 一息吸うとき、わずかに寄る
-    const rise = easeIO((t - 500) / 800);                        // 箱から抜ける
-    const fly = easeIO((t - 1300) / 900);                        // たばこが口もとへ
-    const lfly = easeIO((t - 1300) / 900) * (1 - easeIO((t - 3000) / 500)); // ライターが寄って、戻る
+    // 500〜780 箱のふたが後ろへ倒れる → 780〜1380 たばこが真上に抜ける → 1380〜2200 向きを変えて口もとへ
+    const rise = easeIO((t - 780) / 600);                        // 箱から抜ける
+    const fly = easeIO((t - 1380) / 820);                        // たばこが口もとへ
+    const lfly = fly * (1 - easeIO((t - 3000) / 500));           // ライターが寄って、戻る
     const pull = Math.min(1, bell(t, 2340, 85) + bell(t, 2580, 85) + bell(t, 2820, 85)); // 吸い込み
     const ign = smooth((t - 2560) / 120);                        // 先端に火が移る
     const inhale = smooth((t - 3600) / 600) * (1 - smooth((t - 4400) / 700));
@@ -1047,6 +1050,7 @@ export async function createHand3D(container) {
 
     // ---- ライター ----
     hinge.rotation.z = -lidAngle(t);
+    lidPivot.rotation.x = -(LID_WAIT + (LID_BACK - LID_WAIT) * easeOut((t - 500) / 280)); // t<500 は待機の角度
     const spin = t < 300 ? 0 : easeOut((t - 300) / 80);
     wheel.rotation.z = -0.4 + spin * 1.6 * Math.PI;
 
@@ -1133,15 +1137,17 @@ export async function createHand3D(container) {
       box.localToWorld(slotTop);
       vA.copy(slotTop);
       vA.y += 0.11 * rise; // すっと浮き上がる
-      qA.setFromAxisAngle(vB.set(0, 0, 1), 0.16 * rise).multiply(qTmp.setFromAxisAngle(vC.set(1, 0, 0), -0.1 * rise));
+      qA.identity(); // 真上にまっすぐ抜ける（傾けない）
       // 口もとの姿勢
       camLocal(vMouth.x, vMouth.y, vMouth.z, vB);
       vAxis.copy(TIPDIR).transformDirection(camera.matrixWorld).normalize();
       qB.setFromUnitVectors(DOWN, vAxis);
       if (fly > 0) {
-        hero.position.lerpVectors(vA, vB, fly);
-        hero.position.y += Math.sin(Math.PI * fly) * 0.035;
-        hero.quaternion.slerpQuaternions(qA, qB, fly);
+        // まず上へ、それから手前へ（横移動と向きの変化は後半に回す）
+        const fh = smooth((fly - 0.3) / 0.7);
+        hero.position.lerpVectors(vA, vB, fh);
+        hero.position.y = vA.y + (vB.y - vA.y) * fly + Math.sin(Math.PI * fly) * 0.035;
+        hero.quaternion.slerpQuaternions(qA, qB, fh);
       } else {
         hero.position.copy(vA);
         hero.quaternion.copy(qA);

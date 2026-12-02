@@ -315,7 +315,7 @@ body.anim-on .lighter {
   inset: 0;
   z-index: 100;
   overflow: hidden;
-  background: #10201F;
+  background: #0B0F10;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
