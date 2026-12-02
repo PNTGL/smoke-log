@@ -1,12 +1,13 @@
 // Service Worker（T9）。キャッシュ優先でアプリを返す。
 // 注意：キャッシュ優先なので、ファイルを変更したら必ず下の CACHE の版番号を上げること。
 // 上げないと、利用者の端末には古いファイルが表示され続ける。
-const CACHE = 'smoke-log-v4';
+const CACHE = 'smoke-log-v5';
 const FILES = [
   './',
   './index.html',
   './app.js',
   './calc.js',
+  './art.js',
   './style.css',
   './manifest.webmanifest',
   './icons/icon-192.png',

@@ -114,6 +114,7 @@ h1 {
 .record-button:focus-visible { outline: 3px solid var(--heading); outline-offset: 3px; }
 
 .tabbar {
+  z-index: 5;
   position: fixed;
   left: 0;
   right: 0;
@@ -244,4 +245,92 @@ h1 {
   height: 24px;
   margin: 0;
   flex: none;
+}
+
+/* 起動演出（T13） */
+.scene-wrap, .lighter, .hand { display: none; }
+body.anim-on .scene-wrap {
+  display: block;
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
+  overflow: hidden;
+  z-index: 0;
+  background: #10201F;
+}
+.scene-wrap canvas, .hand canvas {
+  display: block;
+  position: absolute;
+  left: 0;
+  top: 0;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+body.anim-on .home-h1 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+body.anim-on .home-panel {
+  position: relative;
+  z-index: 1;
+  max-width: 20rem;
+  margin: 0.5rem auto 0;
+  padding: 0.75rem 1rem 1rem;
+  border-radius: 1rem;
+  background: rgba(16, 32, 31, 0.72);
+  color: #EDE5D3;
+}
+body.anim-on .home-remaining.is-over,
+body.anim-on .home-pace.is-over { color: #E8873F; }
+body.anim-on .home-slots,
+body.anim-on .home-pack,
+body.anim-on .record-button { display: none; }
+body.anim-on .home-record { z-index: 2; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 76px); }
+body.anim-on .lighter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: fixed;
+  z-index: 2;
+  right: 16px;
+  bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 16px);
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 2px solid #EDE5D3;
+  border-radius: 50%;
+  background: rgba(16, 32, 31, 0.72);
+  cursor: pointer;
+}
+.lighter:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+.hand {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  overflow: hidden;
+  background: #10201F;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+.hand:not([hidden]) { display: block; }
+.hand.is-fading { opacity: 0; pointer-events: none; }
+.hand:focus-visible { outline: 3px solid var(--primary); outline-offset: -3px; }
+.hand-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(1rem + env(safe-area-inset-bottom));
+  text-align: center;
+  font-size: 0.9rem;
+  color: #EDE5D3;
+  opacity: 0.55;
+  pointer-events: none;
 }

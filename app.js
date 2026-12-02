@@ -1,8 +1,9 @@
 import {
   dayKey, countInMonth, countOnDay, countBeforeDay, remaining, todayTarget,
   formatTarget, paceDiff, formatPaceDiff, currentPack, activePack, elapsedText,
-  formatDayLabel, formatTime, jstInputToTs, tsToJstInput,
+  formatDayLabel, formatTime, jstInputToTs, tsToJstInput, timeBand, packLeft,
 } from './calc.js';
+import { drawHand, drawScene } from './art.js';
 
 // 画面の切り替え（T1）。
 const tabs = document.querySelectorAll('.tabbar button');
@@ -328,17 +329,19 @@ $('record-button').addEventListener('click', () => recordOne());
 
 // ---- ?action=add で開いたときの1本記録（T10） ----
 // 先にアドレスから action を消し、そのあと記録する（記録後・置き換え前のリロードで二重記録しないため）。
-(function handleActionAdd() {
+const addedByAction = (function handleActionAdd() {
   const url = new URL(location.href);
-  if (url.searchParams.get('action') !== 'add') return;
+  if (url.searchParams.get('action') !== 'add') return false;
   url.searchParams.delete('action');
   try {
     history.replaceState(history.state, '', url.pathname + url.search + url.hash);
   } catch {
-    return; // 置き換えできないなら、リロードで二重記録になるので記録しない
+    return false; // 置き換えできないなら、リロードで二重記録になるので記録しない
   }
   showScreen('screen-home');
-  if (!saveBlocked) recordOne();
+  if (saveBlocked) return false;
+  recordOne();
+  return true;
 })();
 
 // ---- 履歴画面（T6） ----
@@ -654,3 +657,253 @@ $('data-clear').addEventListener('click', () => {
   fillSettings();
   dataMessage('消去しました', false);
 });
+
+// ---- 起動演出（T13：画面遷移。絵は art.js） ----
+const IGNITE_MS = 1500;       // タップから遠景へ切り替えるまで
+const SHORT_START_MS = 500;   // ?action=add：着火した瞬間から見せる
+const SHORT_MS = 600;         // ?action=add：見せる長さ
+const FADE_MS = 200;
+const FRAME_MS = 100;         // 約10fps
+const RESUME_MS = 60000;
+
+const handEl = $('hand');
+const sceneWrap = $('scene-wrap');
+const canvases = {
+  hand: { el: $('hand-canvas'), parent: handEl, w: 0, h: 0 },
+  scene: { el: $('scene'), parent: sceneWrap, w: 0, h: 0 },
+};
+const hand = { shown: false, phase: 'idle', startedAt: 0, offset: 0, duration: 0, token: 0 };
+let frameNo = 0;
+let lastDraw = 0;
+let rafId = 0;
+let hiddenAt = null;
+let animOn = false;
+let audioCtx = null;
+
+function layoutCanvas(c) {
+  const cw = c.parent.clientWidth;
+  const ch = c.parent.clientHeight;
+  if (!cw || !ch) return;
+  const scale = Math.max(2, Math.floor(Math.min(cw / 80, ch / 140)));
+  const w = Math.ceil(cw / scale);
+  const h = Math.ceil(ch / scale);
+  c.w = w;
+  c.h = h;
+  c.el.width = w;
+  c.el.height = h;
+  c.el.style.width = `${w * scale}px`;
+  c.el.style.height = `${h * scale}px`;
+}
+
+function sceneVisible() {
+  return animOn && !$('screen-home').hidden;
+}
+
+function currentLeft() {
+  const { settings, records } = state;
+  const hour = settings.dayStartHour;
+  const today = dayKey(Date.now(), hour);
+  const size = activePack(settings.packs, today).size;
+  return { left: packLeft(countInMonth(records, today, hour), size), size };
+}
+
+function drawAll(now) {
+  frameNo++;
+  if (hand.shown) {
+    const c = canvases.hand;
+    if (!c.w) layoutCanvas(c);
+    if (c.w) {
+      const { left, size } = currentLeft();
+      const t = hand.phase === 'igniting' ? hand.offset + (now - hand.startedAt) : null;
+      drawHand(c.el.getContext('2d'), c.w, c.h, { t, phase: hand.phase, left, size, frame: frameNo });
+    }
+  } else if (sceneVisible()) {
+    const c = canvases.scene;
+    if (!c.w) layoutCanvas(c);
+    if (c.w) {
+      drawScene(c.el.getContext('2d'), c.w, c.h, { band: timeBand(new Date().getHours()), frame: frameNo });
+    }
+  }
+}
+
+function loop(now) {
+  rafId = 0;
+  if (document.visibilityState !== 'visible' || !(hand.shown || sceneVisible())) return;
+  if (now - lastDraw >= FRAME_MS) {
+    lastDraw = now;
+    drawAll(performance.now());
+  }
+  rafId = requestAnimationFrame(loop);
+}
+
+function ensureLoop() {
+  if (rafId || document.visibilityState !== 'visible' || !(hand.shown || sceneVisible())) return;
+  lastDraw = 0;
+  rafId = requestAnimationFrame(loop);
+}
+
+function relayout() {
+  canvases.hand.w = 0;
+  canvases.scene.w = 0;
+  drawAll(performance.now());
+}
+
+function showHand(phase, offset = 0, duration = 0) {
+  hand.token++;
+  hand.shown = true;
+  hand.phase = phase;
+  hand.offset = offset;
+  hand.duration = duration;
+  hand.startedAt = performance.now();
+  handEl.classList.remove('is-fading');
+  handEl.hidden = false;
+  if (!canvases.hand.w) layoutCanvas(canvases.hand);
+  if (phase === 'idle') hideUndo();
+  drawAll(performance.now());
+  ensureLoop();
+}
+
+function leaveHand(fade) {
+  const token = ++hand.token;
+  const done = () => {
+    if (token !== hand.token) return;
+    hand.shown = false;
+    hand.phase = 'idle';
+    handEl.hidden = true;
+    handEl.classList.remove('is-fading');
+    showScreen('screen-home');
+    drawAll(performance.now());
+    ensureLoop();
+  };
+  showScreen('screen-home');
+  if (fade) {
+    handEl.classList.add('is-fading');
+    setTimeout(done, FADE_MS);
+  } else {
+    done();
+  }
+}
+
+function startIgniting(offset, duration, fade) {
+  showHand('igniting', offset, duration);
+  const token = hand.token;
+  setTimeout(() => {
+    if (token === hand.token) leaveHand(fade);
+  }, duration);
+}
+
+function playIgniteSound() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = audioCtx || new AC();
+    audioCtx.resume?.();
+    const noise = (start, dur, gain, decay, freq) => {
+      const n = Math.max(1, Math.floor(audioCtx.sampleRate * dur));
+      const buf = audioCtx.createBuffer(1, n, audioCtx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < n; i++) data[i] = Math.random() * 2 - 1;
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'highpass';
+      filter.frequency.value = freq;
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(gain, start);
+      if (decay) g.gain.exponentialRampToValueAtTime(0.001, start + dur);
+      src.connect(filter).connect(g).connect(audioCtx.destination);
+      src.start(start);
+    };
+    const t0 = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator(); // 蓋を開く金属音
+    osc.type = 'square';
+    osc.frequency.value = 2400;
+    const og = audioCtx.createGain();
+    og.gain.setValueAtTime(0.08, t0);
+    og.gain.exponentialRampToValueAtTime(0.001, t0 + 0.02);
+    osc.connect(og).connect(audioCtx.destination);
+    osc.start(t0);
+    osc.stop(t0 + 0.03);
+    noise(t0 + 0.3, 0.15, 0.25, true, 1500); // 着火のシュッ
+  } catch {
+    // 音が出せなくても記録には影響させない
+  }
+}
+
+function handTap() {
+  if (!hand.shown || hand.phase !== 'idle') return; // igniting 中は無視（二重記録しない）
+  if (state.settings.sound) playIgniteSound();
+  recordOne();
+  startIgniting(0, IGNITE_MS, true);
+}
+
+let press = null;
+handEl.addEventListener('pointerdown', (e) => {
+  if (e.button > 0) return;
+  press = { id: e.pointerId, x: e.clientX, y: e.clientY };
+});
+handEl.addEventListener('pointercancel', () => { press = null; });
+handEl.addEventListener('pointerup', (e) => {
+  if (!press || press.id !== e.pointerId) return;
+  const dx = e.clientX - press.x;
+  const dy = e.clientY - press.y;
+  press = null;
+  if (!hand.shown || hand.phase !== 'idle') return;
+  if (dy >= 60 && dy > Math.abs(dx)) {
+    leaveHand(false); // 記録せずに遠景へ
+  } else if (Math.abs(dx) < 30 && Math.abs(dy) < 30) {
+    handTap();
+  }
+});
+handEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    handTap();
+  }
+});
+
+$('lighter').addEventListener('click', () => showHand('idle'));
+
+function applyAnimation() {
+  const on = state.settings.animation;
+  if (on === animOn) return;
+  animOn = on;
+  document.body.classList.toggle('anim-on', on);
+  if (!on) {
+    hand.token++;
+    hand.shown = false;
+    handEl.hidden = true;
+    handEl.classList.remove('is-fading');
+  } else {
+    canvases.scene.w = 0;
+  }
+  drawAll(performance.now());
+  ensureLoop();
+}
+
+onChange(applyAnimation);
+
+for (const tab of tabs) tab.addEventListener('click', () => { drawAll(performance.now()); ensureLoop(); });
+
+window.addEventListener('resize', relayout);
+window.addEventListener('orientationchange', relayout);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    hiddenAt = Date.now();
+    return;
+  }
+  const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+  hiddenAt = null;
+  if (animOn && away >= RESUME_MS && !$('screen-home').hidden && !hand.shown) showHand('idle');
+  ensureLoop();
+});
+
+// 起動
+animOn = state.settings.animation;
+document.body.classList.toggle('anim-on', animOn);
+if (animOn) {
+  if (addedByAction) startIgniting(SHORT_START_MS, SHORT_MS, true);
+  else showHand('idle');
+}
+ensureLoop();
