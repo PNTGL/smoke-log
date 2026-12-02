@@ -689,8 +689,8 @@ let animOn = false;
 // ---- 効果音（sounds/*.mp3 の録音素材。設定の「効果音」がオンのときだけ鳴らす） ----
 const SOUND_FILES = ['zippo-open', 'zippo-strike', 'pull', 'burn-light', 'zippo-close', 'burn-inhale', 'exhale'];
 const SOUND_GAIN = {
-  'zippo-open': 0.8, 'zippo-strike': 0.7, 'pull': 0.5, 'burn-light': 0.6,
-  'zippo-close': 0.8, 'burn-inhale': 0.6, 'exhale': 0.7,
+  'zippo-open': 0.8, 'zippo-strike': 0.7, 'pull': 0.5, 'burn-light': 0.15,
+  'zippo-close': 0.8, 'burn-inhale': 0.15, 'exhale': 0.7,
 };
 // [ファイル, TIMELINE.at のキー]
 const SOUND_CUES = [
