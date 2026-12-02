@@ -4,7 +4,6 @@ import {
   formatDayLabel, formatTime, jstInputToTs, tsToJstInput, timeBand, packLeft,
 } from './calc.js';
 import { drawScene } from './scene.js';
-import { drawHand } from './hand.js';
 
 // 画面の切り替え（T1）。
 const tabs = document.querySelectorAll('.tabbar button');
@@ -662,58 +661,157 @@ $('data-clear').addEventListener('click', () => {
   dataMessage('消去しました', false);
 });
 
-// ---- 起動演出（T13：画面遷移。遠景は scene.js、手元は hand3d.js / hand.js） ----
-const IGNITE_MS = 1500;       // タップから遠景へ切り替えるまで
-const SHORT_START_MS = 500;   // ?action=add：着火した瞬間から見せる
-const SHORT_MS = 600;         // ?action=add：見せる長さ
-const FADE_MS = 200;
-const FADE_MS_3D = 700;      // 3D：煙が晴れるように
+// ---- 起動演出（T13：画面遷移。遠景は scene.js、手元は hand3d.js） ----
+// 3D（WebGL）が使えない端末には対応しない。使えないと分かったら演出を使わず、MVP のホームにする。
+const SHORT_FALLBACK_ERROR = 'この端末は3D表示（WebGL）に対応していないため、このアプリは使えません。';
+const FADE_MS_3D = 700;      // 煙が晴れるように
 const FRAME_MS = 100;         // 約10fps
 const RESUME_MS = 60000;
 
 const handEl = $('hand');
 const sceneWrap = $('scene-wrap');
 const canvases = {
-  hand: { el: $('hand-canvas'), parent: handEl, w: 0, h: 0 },
+  hand: { parent: handEl, w: 0, h: 0 },
   scene: { el: $('scene'), parent: sceneWrap, w: 0, h: 0 },
 };
 const hand = { shown: false, phase: 'idle', startedAt: 0, offset: 0, duration: 0, token: 0 };
-let hand3d = null;        // 3D の手元画面（T14c）。使えなければ null のまま 2D（hand.js）で描く
-let hand3dTried = false;
-let hand3dReady = null;   // tryHand3D の完了待ち
+let hand3d = null;        // 3D の手元画面。準備中は null（暗い背景とヒントだけ見せる）
+let hand3dReady = null;   // loadHand3D の完了待ち（失敗しても reject しない）
 let hand3dFailed = false; // 3D が使えないと分かった（WebGL なし・import 失敗・コンテキスト喪失）
-let hand3dStart = 0;      // 3D の読み込みを始めた時刻
-let hand3dLate = null;    // 準備が1500ms より遅れて出来た 3D（一服の途中でなければ取り入れる）
-const HAND3D_WAIT_MS = 1500; // 3D の準備を待つ上限。これを過ぎたら 2D で描く
-let timeline = null;      // 3D のときの時間割（hand3d.js の TIMELINE）
+let timeline = null;      // hand3d.js の TIMELINE（各段階の時刻）
 let leaveTimer = 0;
-let closeSoundTimer = 0;
 let frameNo = 0;
 let lastDraw = 0;
 let rafId = 0;
 let hiddenAt = null;
 let animOn = false;
-let audioCtx = null;
 
-// 手元画面：CSS ピクセルで描き、端末の画素密度（最大3）の解像度の canvas を使う
+// ---- 効果音（sounds/*.mp3 の録音素材。設定の「効果音」がオンのときだけ鳴らす） ----
+const SOUND_FILES = ['zippo-open', 'zippo-strike', 'pull', 'burn-light', 'zippo-close', 'burn-inhale', 'exhale'];
+const SOUND_GAIN = {
+  'zippo-open': 0.8, 'zippo-strike': 0.7, 'pull': 0.5, 'burn-light': 0.6,
+  'zippo-close': 0.8, 'burn-inhale': 0.6, 'exhale': 0.7,
+};
+// [ファイル, TIMELINE.at のキー]
+const SOUND_CUES = [
+  ['zippo-open', 'open'], ['zippo-strike', 'strike'], ['pull', 'pull'], ['burn-light', 'burnLight'],
+  ['zippo-close', 'close'], ['burn-inhale', 'inhale'], ['exhale', 'exhale'],
+];
+const EXHALE_FADE_S = 0.6;
+let audioCtx = null;
+let soundsFetched = false;
+let soundDecoder = null;
+const soundData = {};   // ファイル名 -> Promise<ArrayBuffer | null>
+const soundDecode = {}; // ファイル名 -> Promise（デコード完了待ち）
+const soundBuf = {};    // ファイル名 -> AudioBuffer
+let soundToken = 0;
+let activeSounds = [];  // { src, gain }
+
+function fetchSounds() {
+  if (soundsFetched || !state.settings.sound) return;
+  soundsFetched = true;
+  for (const f of SOUND_FILES) {
+    soundData[f] = fetch(`./sounds/${f}.mp3`)
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .catch(() => null);
+  }
+  decodeSounds();
+}
+
+// デコードは AudioContext の作成を待たず、OfflineAudioContext で先に済ませる（最初のタップで音が遅れないため）。
+// 使えなければ AudioContext ができてから行う
+function decodeSounds() {
+  let dec = soundDecoder;
+  if (!dec) {
+    try {
+      const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      if (OAC) dec = soundDecoder = new OAC(1, 1, 44100);
+    } catch { /* 無視 */ }
+  }
+  dec = dec || audioCtx;
+  if (!dec) return;
+  for (const f of SOUND_FILES) {
+    if (!soundData[f] || soundDecode[f]) continue;
+    soundDecode[f] = soundData[f]
+      .then((ab) => (ab ? dec.decodeAudioData(ab) : null))
+      .then((b) => { if (b) soundBuf[f] = b; })
+      .catch(() => { /* 音なしで続ける */ });
+  }
+}
+
+// AudioContext は操作（タップ）の中で作る／resume する
+function ensureAudio() {
+  if (!state.settings.sound) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = audioCtx || new AC();
+    audioCtx.resume?.();
+    fetchSounds();
+    decodeSounds();
+  } catch {
+    // 音が出せなくても記録には影響させない
+  }
+}
+
+function stopSounds() {
+  soundToken++;
+  for (const s of activeSounds) {
+    try { s.src.stop(); } catch { /* 無視 */ }
+    try { s.src.disconnect(); s.gain.disconnect(); } catch { /* 無視 */ }
+  }
+  activeSounds = [];
+}
+
+// いまの演出位置（elapsed ms）以降の音を、AudioContext の時計で予約する
+async function playCues() {
+  if (!state.settings.sound || !audioCtx || !timeline) return;
+  const token = ++soundToken;
+  try {
+    await Promise.all([audioCtx.resume?.(), ...SOUND_FILES.map((f) => soundDecode[f])]);
+  } catch { /* 無視 */ }
+  if (token !== soundToken || !hand.shown || hand.phase !== 'igniting') return;
+  const elapsed = hand.offset + (performance.now() - hand.startedAt);
+  const now = audioCtx.currentTime;
+  const handEnd = timeline.total + FADE_MS_3D; // 手元画面が見えなくなる時刻
+  for (const [file, key] of SOUND_CUES) {
+    const at = timeline.at[key];
+    const buf = soundBuf[file];
+    if (!buf || at < hand.offset) continue; // 飛ばした区間の音は鳴らさない
+    if (at < elapsed - 400) continue;       // デコード待ちで大きく遅れた音は捨てる
+    try {
+      const when = Math.max(now, now + (at - elapsed) / 1000);
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(SOUND_GAIN[file], when);
+      if (file === 'exhale') {
+        // 手元画面のフェードアウトに合わせて、最後の 0.6 秒で音量を下げる
+        const end = Math.min(buf.duration, Math.max(EXHALE_FADE_S, (handEnd - at) / 1000));
+        g.gain.setValueAtTime(SOUND_GAIN[file], when + end - EXHALE_FADE_S);
+        g.gain.linearRampToValueAtTime(0, when + end);
+        src.connect(g).connect(audioCtx.destination);
+        src.start(when);
+        src.stop(when + end);
+      } else {
+        src.connect(g).connect(audioCtx.destination);
+        src.start(when);
+      }
+      activeSounds.push({ src, gain: g });
+    } catch {
+      // 音が出せなくても記録には影響させない
+    }
+  }
+}
+
+// 手元画面：CSS ピクセルで描く
 function layoutHandCanvas(c) {
   const cw = c.parent.clientWidth;
   const ch = c.parent.clientHeight;
-  if (!cw || !ch) return;
-  if (hand3d) {
-    c.w = cw;
-    c.h = ch;
-    hand3d.resize(cw, ch);
-    return;
-  }
-  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  if (!cw || !ch || !hand3d) return;
   c.w = cw;
   c.h = ch;
-  c.dpr = dpr;
-  c.el.width = Math.round(cw * dpr);
-  c.el.height = Math.round(ch * dpr);
-  c.el.style.width = `${cw}px`;
-  c.el.style.height = `${ch}px`;
+  hand3d.resize(cw, ch);
 }
 
 function layoutCanvas(c) {
@@ -751,24 +849,14 @@ function currentLeft() {
 function drawAll(now) {
   frameNo++;
   if (hand.shown) {
-    const c = canvases.hand;
-    if (!c.w) layoutCanvas(c);
-    if (c.w) {
-      const { left, size } = currentLeft();
-      const t = hand.phase === 'igniting' ? hand.offset + (now - hand.startedAt) : null;
-      if (hand3d) {
+    // 3D の準備中は何も描かず、暗い背景とヒントだけ見せる
+    if (hand3d) {
+      const c = canvases.hand;
+      if (!c.w) layoutCanvas(c);
+      if (c.w) {
+        const { left, size } = currentLeft();
+        const t = hand.phase === 'igniting' ? hand.offset + (now - hand.startedAt) : null;
         hand3d.render({ t, phase: hand.phase, left, size, time: now });
-      } else if (hand3dPending()) {
-        // 3D の準備中は 2D を描かず、暗い背景だけ見せる
-        if (c.drawn) {
-          c.el.getContext('2d').clearRect(0, 0, c.el.width, c.el.height);
-          c.drawn = false;
-        }
-      } else {
-        c.drawn = true;
-        const g = c.el.getContext('2d');
-        g.setTransform(c.dpr, 0, 0, c.dpr, 0, 0);
-        drawHand(g, c.w, c.h, { t, phase: hand.phase, left, size, time: now });
       }
     }
   } else if (sceneVisible()) {
@@ -805,19 +893,39 @@ function relayout() {
   drawAll(performance.now());
 }
 
-// 3D の準備中か（まだ失敗とも完了とも分からず、待つ上限の1500ms 以内）
-function hand3dPending() {
-  return !hand3d && !hand3dFailed && hand3dReady !== null && performance.now() - hand3dStart < HAND3D_WAIT_MS;
+// 3D の読み込みを始める（一度だけ）。待つ時間に上限は設けない
+function tryHand3D() {
+  if (!hand3dReady && !hand3dFailed) hand3dReady = loadHand3D();
+  return hand3dReady;
 }
 
-// 3D を試す。できたら 3D の canvas を #hand に入れて 2D の canvas を隠す。失敗したら 2D のまま
-function tryHand3D() {
-  if (!hand3dReady) {
-    hand3dTried = true;
-    hand3dStart = performance.now();
-    hand3dReady = loadHand3D();
+// 3D が使えないと分かったとき：手元画面を閉じ、対応外の帯を出す。
+// 演出は使わず、演出オフと同じ MVP のホームで記録だけはできる状態にする（記録済みの1本は残す）
+function failHand3D() {
+  if (hand3dFailed) return;
+  hand3dFailed = true;
+  if (hand3d) {
+    const h3 = hand3d;
+    hand3d = null;
+    h3.canvas.remove();
+    try { h3.dispose(); } catch { /* 無視 */ }
   }
-  return hand3dReady;
+  timeline = null;
+  hand.token++;
+  hand.shown = false;
+  hand.phase = 'idle';
+  clearTimeout(leaveTimer);
+  stopSounds();
+  handEl.hidden = true;
+  handEl.classList.remove('is-fading');
+  handEl.style.transitionDuration = '';
+  animOn = false;
+  document.body.classList.remove('anim-on');
+  showError(SHORT_FALLBACK_ERROR);
+  showScreen('screen-home');
+  if (pendingUndoId && state.records.some((r) => r.id === pendingUndoId)) showUndo(pendingUndoId);
+  pendingUndoId = null;
+  drawAll(performance.now());
 }
 
 async function loadHand3D() {
@@ -827,39 +935,23 @@ async function loadHand3D() {
     h3 = await mod.createHand3D(handEl);
     h3.canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
-      if (hand3d !== h3) return;
-      hand3d = null;
-      hand3dFailed = true;
-      timeline = null;
-      h3.canvas.remove();
-      canvases.hand.el.style.display = '';
-      canvases.hand.w = 0;
-      drawAll(performance.now());
+      if (hand3d === h3) failHand3D();
     });
     h3.canvas.style.display = 'block';
     h3.canvas.style.position = 'absolute';
     h3.canvas.style.left = '0';
     h3.canvas.style.top = '0';
     h3.canvas.style.opacity = '0';
-    canvases.hand.el.after(h3.canvas);
-    if (performance.now() - hand3dStart < HAND3D_WAIT_MS || hand.phase !== 'igniting') {
-      adoptHand3D(h3, mod.TIMELINE);
-    } else {
-      hand3dLate = { h3, tl: mod.TIMELINE }; // 2D の演出の途中。次に手元画面を開くときに使う
-    }
+    handEl.insertBefore(h3.canvas, handEl.firstChild);
+    adoptHand3D(h3, mod.TIMELINE);
   } catch {
     if (h3) { try { h3.dispose(); } catch { /* 無視 */ } }
-    hand3d = null;
-    hand3dFailed = true;
-    timeline = null;
-    drawAll(performance.now());
+    failHand3D();
   }
 }
 
 // できた 3D を使い始める。canvas は暗い背景から 250ms でフェードインさせる
 function adoptHand3D(h3, tl) {
-  hand3dLate = null;
-  canvases.hand.el.style.display = 'none';
   hand3d = h3;
   timeline = tl;
   canvases.hand.w = 0;
@@ -872,13 +964,13 @@ function adoptHand3D(h3, tl) {
 
 function showHand(phase, offset = 0, duration = 0) {
   tryHand3D();
-  if (hand3dLate && phase !== 'igniting') adoptHand3D(hand3dLate.h3, hand3dLate.tl);
   hand.token++;
   hand.shown = true;
   hand.phase = phase;
   hand.offset = offset;
   hand.duration = duration;
   hand.startedAt = performance.now();
+  stopSounds();
   handEl.classList.remove('is-fading');
   handEl.hidden = false;
   if (!canvases.hand.w) layoutCanvas(canvases.hand);
@@ -890,8 +982,6 @@ function showHand(phase, offset = 0, duration = 0) {
 function leaveHand(fade) {
   const token = ++hand.token;
   clearTimeout(leaveTimer);
-  clearTimeout(closeSoundTimer);
-  const fadeMs = hand3d && timeline ? FADE_MS_3D : FADE_MS;
   const done = () => {
     if (token !== hand.token) return;
     hand.shown = false;
@@ -899,6 +989,7 @@ function leaveHand(fade) {
     handEl.hidden = true;
     handEl.classList.remove('is-fading');
     handEl.style.transitionDuration = '';
+    stopSounds();
     showScreen('screen-home');
     // 演出で記録した1本の取り消しは、遠景に着いてから5秒間出す（SPEC「起動演出」4）
     if (pendingUndoId && state.records.some((r) => r.id === pendingUndoId)) showUndo(pendingUndoId);
@@ -908,9 +999,9 @@ function leaveHand(fade) {
   };
   showScreen('screen-home');
   if (fade) {
-    handEl.style.transitionDuration = `${fadeMs}ms`;
+    handEl.style.transitionDuration = `${FADE_MS_3D}ms`;
     handEl.classList.add('is-fading');
-    setTimeout(done, fadeMs);
+    setTimeout(done, FADE_MS_3D);
   } else {
     done();
   }
@@ -930,115 +1021,46 @@ function startIgniting(offset, duration, fade) {
   showHand('igniting', offset, duration);
   hand.fade = fade;
   scheduleLeave(fade);
-}
-
-function playIgniteSound() {
-  try {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    audioCtx = audioCtx || new AC();
-    audioCtx.resume?.();
-    const noise = (start, dur, gain, decay, freq) => {
-      const n = Math.max(1, Math.floor(audioCtx.sampleRate * dur));
-      const buf = audioCtx.createBuffer(1, n, audioCtx.sampleRate);
-      const data = buf.getChannelData(0);
-      for (let i = 0; i < n; i++) data[i] = Math.random() * 2 - 1;
-      const src = audioCtx.createBufferSource();
-      src.buffer = buf;
-      const filter = audioCtx.createBiquadFilter();
-      filter.type = 'highpass';
-      filter.frequency.value = freq;
-      const g = audioCtx.createGain();
-      g.gain.setValueAtTime(gain, start);
-      if (decay) g.gain.exponentialRampToValueAtTime(0.001, start + dur);
-      src.connect(filter).connect(g).connect(audioCtx.destination);
-      src.start(start);
-    };
-    const t0 = audioCtx.currentTime;
-    const osc = audioCtx.createOscillator(); // 蓋を開く金属音
-    osc.type = 'square';
-    osc.frequency.value = 2400;
-    const og = audioCtx.createGain();
-    og.gain.setValueAtTime(0.08, t0);
-    og.gain.exponentialRampToValueAtTime(0.001, t0 + 0.02);
-    osc.connect(og).connect(audioCtx.destination);
-    osc.start(t0);
-    osc.stop(t0 + 0.03);
-    noise(t0 + 0.3, 0.15, 0.25, true, 1500); // 着火のシュッ
-  } catch {
-    // 音が出せなくても記録には影響させない
-  }
-}
-
-// 蓋を閉じる「パチン」（短い金属音）
-function playCloseSound() {
-  try {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    audioCtx = audioCtx || new AC();
-    audioCtx.resume?.();
-    const t0 = audioCtx.currentTime;
-    const osc = audioCtx.createOscillator();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(3200, t0);
-    osc.frequency.exponentialRampToValueAtTime(1800, t0 + 0.03);
-    const og = audioCtx.createGain();
-    og.gain.setValueAtTime(0.09, t0);
-    og.gain.exponentialRampToValueAtTime(0.001, t0 + 0.04);
-    osc.connect(og).connect(audioCtx.destination);
-    osc.start(t0);
-    osc.stop(t0 + 0.05);
-  } catch {
-    // 音が出せなくても記録には影響させない
-  }
+  playCues();
 }
 
 function handTap() {
   if (!hand.shown) return;
   if (hand.phase === 'igniting') {
-    // 3D の一服の途中でタップしたら、吐く煙まで飛ばす（二重記録はしない）
+    // 一服の途中でタップしたら、吐く煙まで飛ばす（二重記録はしない）
     if (!hand3d || !timeline) return;
     const t = hand.offset + (performance.now() - hand.startedAt);
     if (t >= timeline.skipTo) return;
     hand.offset = timeline.skipTo;
     hand.startedAt = performance.now();
-    clearTimeout(closeSoundTimer);
     scheduleLeave(hand.fade);
+    stopSounds();
+    playCues(); // 吐く音だけを skipTo から鳴らす
     return;
   }
   if (hand.phase !== 'idle') return;
-  if (state.settings.sound) playIgniteSound();
+  ensureAudio();
   pendingUndoId = recordOne().id; // 記録はタップの瞬間に行う
-  if (hand3dPending()) {
-    // 3D の準備中：準備ができるのを（最大 1500ms）待ってから、一服を t=0 から流す。待つ間の 'wait' はタップを受けない
+  if (!hand3d) {
+    // 3D の準備中：準備ができるのを待ってから、一服を t=0 から流す。待つ間の 'wait' はタップを受けない
     showHand('wait');
-    whenHand3DSettled(() => beginIgnite(0));
+    whenHand3DReady(() => beginIgnite(0));
     return;
   }
   beginIgnite(0);
 }
 
-// 3D の準備ができる／だめと分かる／待つ上限に来る、のどれか早いほうで一度だけ cb を呼ぶ（演出が替わっていたら呼ばない）
-function whenHand3DSettled(cb) {
+// 3D の準備ができたら一度だけ cb を呼ぶ（準備中に演出が替わっていたら呼ばない。失敗したら呼ばれない）
+function whenHand3DReady(cb) {
   const token = hand.token;
-  let done = false;
-  const go = () => {
-    if (done) return;
-    done = true;
-    if (token !== hand.token || hand.phase !== 'wait') return;
+  tryHand3D()?.then(() => {
+    if (token !== hand.token || hand.phase !== 'wait' || !hand3d) return;
     cb();
-  };
-  tryHand3D().then(go, go);
-  setTimeout(go, Math.max(0, HAND3D_WAIT_MS - (performance.now() - hand3dStart)));
+  });
 }
 
 function beginIgnite(offset) {
-  const long = !!(hand3d && timeline);
-  if (long && state.settings.sound) {
-    clearTimeout(closeSoundTimer);
-    closeSoundTimer = setTimeout(playCloseSound, 3500);
-  }
-  startIgniting(long ? offset : 0, long ? timeline.total : IGNITE_MS, true);
+  startIgniting(offset, timeline.total, true);
 }
 
 let press = null;
@@ -1074,13 +1096,16 @@ handEl.addEventListener('keydown', (e) => {
 $('lighter').addEventListener('click', () => showHand('idle'));
 
 function applyAnimation() {
-  const on = state.settings.animation;
+  fetchSounds();
+  const on = state.settings.animation && !hand3dFailed; // 3D が使えない端末では演出を使わない
   if (on === animOn) return;
   animOn = on;
   document.body.classList.toggle('anim-on', on);
   if (!on) {
     hand.token++;
     hand.shown = false;
+    clearTimeout(leaveTimer);
+    stopSounds();
     handEl.hidden = true;
     handEl.classList.remove('is-fading');
   } else {
@@ -1100,6 +1125,7 @@ window.addEventListener('orientationchange', relayout);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     hiddenAt = Date.now();
+    stopSounds();
     return;
   }
   const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
@@ -1111,14 +1137,15 @@ document.addEventListener('visibilitychange', () => {
 // 起動
 animOn = state.settings.animation;
 document.body.classList.toggle('anim-on', animOn);
+fetchSounds();
 if (animOn) {
   tryHand3D(); // 3D の読み込みは、手元画面を出すより前に始める
   if (addedByAction) {
-    // 3D が使えるか分かってから、短縮版の長さを決める（待つ間はタップを受けない 'wait'）
+    // 3D の準備ができるまでは暗い背景だけ（待つ間はタップを受けない 'wait'）。準備後に短縮版（吐く煙の場面）を見せる
     showHand('wait');
-    whenHand3DSettled(() => {
-      if (hand3d && timeline) startIgniting(timeline.shortStart, timeline.total, true);
-      else startIgniting(SHORT_START_MS, SHORT_MS, true);
+    whenHand3DReady(() => {
+      ensureAudio(); // 操作なしで開くので、ブラウザによっては鳴らない
+      startIgniting(timeline.shortStart, timeline.total, true);
     });
   } else {
     showHand('idle');

@@ -1,6 +1,6 @@
 // 起動演出の手元画面（T14c）。three.js（r160、vendor/three/）で組む3Dの箱とライター。
 // 外部のモデル・画像は使わず、形はコードで、模様は canvas のテクスチャで作る。単位はメートル。
-// WebGL が作れなければ createHand3D は例外を投げる（app.js が hand.js の2D版へ切り替える）。
+// WebGL が作れなければ createHand3D は例外を投げる（app.js が対応外の案内を出して演出なしのホームにする）。
 // 座標：y が上、+z がカメラ側（手前）、+x が右。板の上面が y=0。
 
 import * as THREE from './vendor/three/three.module.min.js';
@@ -8,7 +8,14 @@ import { RoundedBoxGeometry } from './vendor/three/RoundedBoxGeometry.js';
 import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
 
 // 一服の時間割（タップからのミリ秒）。app.js が遠景へ移るタイミングに使う
-export const TIMELINE = { total: 5800, skipTo: 4400, shortStart: 4300 };
+// at：効果音を鳴らす各段階の時刻（open 蓋が開く／strike ホイールが回る／pull たばこが抜け始める／burnLight 吸いながら火をつける場面の始まり／
+// close 蓋が閉じる／inhale 一息吸う場面の始まり／exhale 吐く場面の始まり）
+export const TIMELINE = {
+  total: 5800,
+  skipTo: 4400,
+  shortStart: 4300,
+  at: { open: 0, strike: 300, pull: 780, burnLight: 2200, close: 3450, inhale: 3600, exhale: 4400 },
+};
 
 const HINT_H = 48; // 下端のヒント用の空き（CSS px）
 const TAU = Math.PI * 2;

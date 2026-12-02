@@ -1,14 +1,13 @@
 // Service Worker（T9）。キャッシュ優先でアプリを返す。
 // 注意：キャッシュ優先なので、ファイルを変更したら必ず下の CACHE の版番号を上げること。
 // 上げないと、利用者の端末には古いファイルが表示され続ける。
-const CACHE = 'smoke-log-v15';
+const CACHE = 'smoke-log-v16';
 const FILES = [
   './',
   './index.html',
   './app.js',
   './calc.js',
   './scene.js',
-  './hand.js',
   './hand3d.js',
   './vendor/three/three.module.min.js',
   './vendor/three/RoundedBoxGeometry.js',
@@ -19,6 +18,13 @@ const FILES = [
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
   './icons/shortcut-96.png',
+  './sounds/zippo-open.mp3',
+  './sounds/zippo-strike.mp3',
+  './sounds/pull.mp3',
+  './sounds/burn-light.mp3',
+  './sounds/zippo-close.mp3',
+  './sounds/burn-inhale.mp3',
+  './sounds/exhale.mp3',
 ];
 
 self.addEventListener('install', (event) => {
