@@ -3,7 +3,8 @@ import {
   formatTarget, paceDiff, formatPaceDiff, currentPack, activePack, elapsedText,
   formatDayLabel, formatTime, jstInputToTs, tsToJstInput, timeBand, packLeft,
 } from './calc.js';
-import { drawHand, drawScene } from './art.js';
+import { drawScene } from './art.js';
+import { drawHand } from './hand.js';
 
 // 画面の切り替え（T1）。
 const tabs = document.querySelectorAll('.tabbar button');
@@ -680,7 +681,26 @@ let hiddenAt = null;
 let animOn = false;
 let audioCtx = null;
 
+// 手元画面：CSS ピクセルで描き、端末の画素密度（最大3）の解像度の canvas を使う
+function layoutHandCanvas(c) {
+  const cw = c.parent.clientWidth;
+  const ch = c.parent.clientHeight;
+  if (!cw || !ch) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  c.w = cw;
+  c.h = ch;
+  c.dpr = dpr;
+  c.el.width = Math.round(cw * dpr);
+  c.el.height = Math.round(ch * dpr);
+  c.el.style.width = `${cw}px`;
+  c.el.style.height = `${ch}px`;
+}
+
 function layoutCanvas(c) {
+  if (c === canvases.hand) {
+    layoutHandCanvas(c);
+    return;
+  }
   const cw = c.parent.clientWidth;
   const ch = c.parent.clientHeight;
   if (!cw || !ch) return;
@@ -715,7 +735,9 @@ function drawAll(now) {
     if (c.w) {
       const { left, size } = currentLeft();
       const t = hand.phase === 'igniting' ? hand.offset + (now - hand.startedAt) : null;
-      drawHand(c.el.getContext('2d'), c.w, c.h, { t, phase: hand.phase, left, size, frame: frameNo });
+      const g = c.el.getContext('2d');
+      g.setTransform(c.dpr, 0, 0, c.dpr, 0, 0);
+      drawHand(g, c.w, c.h, { t, phase: hand.phase, left, size, time: now });
     }
   } else if (sceneVisible()) {
     const c = canvases.scene;
@@ -729,7 +751,7 @@ function drawAll(now) {
 function loop(now) {
   rafId = 0;
   if (document.visibilityState !== 'visible' || !(hand.shown || sceneVisible())) return;
-  if (now - lastDraw >= FRAME_MS) {
+  if (hand.shown || now - lastDraw >= FRAME_MS) {
     lastDraw = now;
     drawAll(performance.now());
   }

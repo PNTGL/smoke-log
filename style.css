@@ -265,6 +265,8 @@ body.anim-on .scene-wrap {
   position: absolute;
   left: 0;
   top: 0;
+}
+.scene-wrap canvas {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
 }
