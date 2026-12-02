@@ -328,6 +328,9 @@ export function recordOne(ts = Date.now()) {
 
 $('record-button').addEventListener('click', () => recordOne());
 
+// 手元画面の演出で記録した1本。遠景に着いたときに、取り消しを改めて5秒出すために覚えておく。
+let pendingUndoId = null;
+
 // ---- ?action=add で開いたときの1本記録（T10） ----
 // 先にアドレスから action を消し、そのあと記録する（記録後・置き換え前のリロードで二重記録しないため）。
 const addedByAction = (function handleActionAdd() {
@@ -341,7 +344,7 @@ const addedByAction = (function handleActionAdd() {
   }
   showScreen('screen-home');
   if (saveBlocked) return false;
-  recordOne();
+  pendingUndoId = recordOne().id;
   return true;
 })();
 
@@ -862,6 +865,9 @@ function leaveHand(fade) {
     handEl.classList.remove('is-fading');
     handEl.style.transitionDuration = '';
     showScreen('screen-home');
+    // 演出で記録した1本の取り消しは、遠景に着いてから5秒間出す（SPEC「起動演出」4）
+    if (pendingUndoId && state.records.some((r) => r.id === pendingUndoId)) showUndo(pendingUndoId);
+    pendingUndoId = null;
     drawAll(performance.now());
     ensureLoop();
   };
@@ -974,7 +980,7 @@ function handTap() {
       closeSoundTimer = setTimeout(playCloseSound, 3500);
     }
   }
-  recordOne();
+  pendingUndoId = recordOne().id;
   startIgniting(0, long ? timeline.total : IGNITE_MS, true);
 }
 

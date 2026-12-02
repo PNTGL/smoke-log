@@ -461,10 +461,11 @@ function makeRingAlpha() {
 function makeEmberTex() {
   const [c, g] = canvasOf(128, 128);
   const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  gr.addColorStop(0, '#fff0b0');
-  gr.addColorStop(0.35, '#ff9a30');
-  gr.addColorStop(0.75, '#e03a10');
-  gr.addColorStop(1, '#5a1004');
+  gr.addColorStop(0, '#ffe9a0');
+  gr.addColorStop(0.3, '#ff9a30');
+  gr.addColorStop(0.58, '#e03a10');
+  gr.addColorStop(0.76, '#2a0a04');
+  gr.addColorStop(1, '#0a0806');
   g.fillStyle = gr;
   g.fillRect(0, 0, 128, 128);
   const r = rng(71);
@@ -870,17 +871,17 @@ export async function createHand3D(container) {
     hero.add(p);
   }
   const ashMat = keep(new THREE.MeshStandardMaterial({ map: keep(tex(makeAshTex(), true)), roughness: 1, envMapIntensity: 0.3 }));
-  const ashGeo = keep(new THREE.CylinderGeometry(CIG_R * 1.1, CIG_R * 1.04, 1, 28, 1, true));
+  const ashGeo = keep(new THREE.CylinderGeometry(CIG_R * 1.0, CIG_R * 0.97, 1, 28, 1, true));
   const ash = new THREE.Mesh(ashGeo, ashMat);
   ash.visible = false;
   hero.add(ash);
   const emberTex = keep(tex(makeEmberTex(), true));
   const emberMat = keep(new THREE.MeshStandardMaterial({
-    color: 0x220600, emissive: 0xff4a10, emissiveIntensity: 0,
+    color: 0x0c0604, map: emberTex, emissive: 0xffffff, emissiveMap: emberTex, emissiveIntensity: 0,
     roughness: 1, transparent: true, opacity: 0, depthWrite: false,
   }));
-  const emberGeo = new THREE.SphereGeometry(CIG_R * 0.95, 28, 10, 0, TAU, Math.PI / 2, Math.PI / 2); // 先端の丸い熾火
-  emberGeo.scale(1, 0.7, 1);
+  const emberGeo = new THREE.CircleGeometry(CIG_R * 0.99, 36); // 平らな切り口（外周は黒く焦げ、中が熾火）
+  emberGeo.rotateX(Math.PI / 2);
   keep(emberGeo);
   const ember = new THREE.Mesh(emberGeo, emberMat);
   ember.visible = false;
@@ -974,10 +975,12 @@ export async function createHand3D(container) {
   };
 
   // 一服の姿勢（カメラ前の座標で決める。x 右、y 上、-z 前）
-  const MOUTH = new THREE.Vector3(0, -0.027, -0.045);
-  const TIPDIR = new THREE.Vector3(0.002, 0.0241, -0.08).normalize();
-  const FLAME_GAP = 0.026;
-const FLAME_SIDE = 0.009; // 炎の根元は先端の右下。炎は先端へ傾いて届く
+  // 左下の口もとから右上へ斜めに伸び、先端の切り口がカメラに少し向く（切り口の楕円は軸の +z 成分で決まる）
+  const TIP_POS = new THREE.Vector3(0.004, -0.004, -0.135); // 先端（灰の先）
+  const TIPDIR = new THREE.Vector3(0.42, 0.86, 0.29).normalize();
+  const CIG_SCALE = 0.8; // 口もとでは少し細く見せる（画面幅に対する太さを抑える）
+  // ライターは直立。炎の根元は先端の右下（たばこの軸の右側）で、立ち上がった炎の上端が先端の下に触れる
+  const FLAME_BASE = new THREE.Vector3(0.0142, -0.0206, -0.19);
   const qTmp = new THREE.Quaternion();
   const qA = new THREE.Quaternion();
   const qB = new THREE.Quaternion();
@@ -1035,13 +1038,12 @@ const FLAME_SIDE = 0.009; // 炎の根元は先端の右下。炎は先端へ傾
     const heatPre = 0.55 * pull + 0.12 * smooth((t - 2250) / 300);
     const heatIgn = 0.5 + 0.15 * smooth((t - 2700) / 300) + 0.5 * inhale + 0.25 * pull;
     const heat = t < 2200 ? 0 : clamp(heatPre * (1 - ign) + heatIgn * ign, 0, 1.25);
-    const ashLen = t < 2560 ? 0 : 0.0006 * ign + 0.003 * smooth((t - 3600) / 900);
+    const ashLen = t < 2560 ? 0 : 0.0004 * ign + 0.0024 * smooth((t - 3600) / 700);
 
     // ---- カメラ前のたばこの姿勢 ----
-    vMouth.copy(MOUTH);
-    vMouth.z += 0.01 * push;
-    vTip.copy(vMouth).addScaledVector(TIPDIR, CIG_L + ashLen);
-    const tipLocalZ = vTip.z;
+    vTip.copy(TIP_POS);
+    vTip.z += 0.008 * push;
+    vMouth.copy(vTip).addScaledVector(TIPDIR, -(CIG_L + ashLen));
 
     // ---- ライター ----
     hinge.rotation.z = -lidAngle(t);
@@ -1049,8 +1051,8 @@ const FLAME_SIDE = 0.009; // 炎の根元は先端の右下。炎は先端へ傾
     wheel.rotation.z = -0.4 + spin * 1.6 * Math.PI;
 
     // 口もとの姿勢（炎の根元を、先端の真下に合わせる）
-    vA.set(vTip.x + FLAME_SIDE, vTip.y - FLAME_GAP, tipLocalZ + 0.001); // 炎の根元（カメラ座標）
-    eul.set(0.12, -0.32, 0.5);
+    vA.copy(FLAME_BASE); // 炎の根元（カメラ座標）
+    eul.set(0.03, -0.22, 0.03);
     qA.setFromEuler(eul);
     qB.copy(qCam).multiply(qA);
     vB.set(CHIM_X, FLAME_BASE_Y, 0).applyQuaternion(qB);
@@ -1073,25 +1075,23 @@ const FLAME_SIDE = 0.009; // 炎の根元は先端の右下。炎は先端へ傾
     const hv = 1 + 0.06 * (Math.sin(time / 61) * 0.5 + Math.sin(time / 37 + 0.8) * 0.3 + Math.sin(time / 23 + 2) * 0.2);
     const near = lfly;
     flame.visible = u > 0.001;
-    flameMat.depthTest = near < 0.2; // 口もとでは、炎をたばこの手前に重ねて見せる
-    glowMat.depthTest = near < 0.2;
-    flameMat.blending = near < 0.2 ? THREE.AdditiveBlending : THREE.NormalBlending;
     if (flame.visible) {
       flame.position.copy(flameWorld);
       flame.quaternion.copy(camera.quaternion);
-      flame.rotateZ((0.33 + 0.12 * pull) * near);
-      const stretch = 1 + 0.3 * pull * near;
-      flame.scale.set((0.4 + 0.6 * u) * (1 - 0.12 * pull * near), u * hv * stretch, 1);
+      flame.rotateZ((0.25 + 0.2 * pull) * near); // 先端（左上）へ、吸うたびに最大 20° 傾く
+      const stretch = 1 + 0.2 * pull * near;
+      const ns = 1 - 0.25 * near; // 寄ったライターに見合う大きさ
+      flame.scale.set((0.4 + 0.6 * u) * ns, u * hv * stretch * ns, 1);
       flameMat.uniforms.uTime.value = ts;
       flameMat.uniforms.uAmt.value = u;
     }
     const flick = 0.9 + 0.1 * (Math.sin(time / 53) * 0.5 + Math.sin(time / 31 + 1.1) * 0.3 + Math.sin(time / 17 + 2.3) * 0.2) + 0.04 * Math.sin(time / 130);
     flameLight.position.set(flameWorld.x, flameWorld.y + 0.012, flameWorld.z + 0.006);
     flameLight.position.addScaledVector(vAxis.set(0, 1, 0).applyQuaternion(qCam), 0.004 * near);
-    flameLight.intensity = u * 0.022 * flick * (1 - 0.65 * near + 0.3 * pull * near);
+    flameLight.intensity = u * 0.022 * flick * (1 + 1.5 * near + 0.5 * pull * near);
     glow.position.set(flameWorld.x, flameWorld.y + 0.012, flameWorld.z + 0.004);
     glow.scale.setScalar(0.07 - 0.04 * near);
-    glowMat.opacity = u * (0.3 - 0.22 * near) * flick;
+    glowMat.opacity = u * (0.3 - 0.2 * near) * flick;
     glow.visible = u > 0.001;
     campfire.intensity = 0.05 * (0.9 + 0.1 * Math.sin(time / 900) + 0.05 * Math.sin(time / 310 + 1));
 
@@ -1146,6 +1146,7 @@ const FLAME_SIDE = 0.009; // 炎の根元は先端の右下。炎は先端へ傾
         hero.position.copy(vA);
         hero.quaternion.copy(qA);
       }
+      hero.scale.set(1 - (1 - CIG_SCALE) * fly, 1, 1 - (1 - CIG_SCALE) * fly);
       hero.updateMatrixWorld(true);
       // 先端：ふだんは葉の断面、火がつくと灰と熾火
       ash.visible = ashLen > 0.0002;
@@ -1156,14 +1157,14 @@ const FLAME_SIDE = 0.009; // 炎の根元は先端の右下。炎は先端へ傾
       ring.visible = heat > 0.01;
       if (ring.visible) {
         ring.position.y = -CIG_L + 0.007 - 0.0005;
-        ringMat.opacity = clamp(heat * 0.9, 0, 1);
+        ringMat.opacity = clamp(heat * 0.45, 0, 0.6);
       }
       ember.visible = heat > 0.01;
       if (ember.visible) {
         ember.position.y = -CIG_L - ashLen - 0.0001;
         emberMat.opacity = clamp(heat * 3, 0, 1);
         emberMat.emissiveIntensity = heat * 3.2;
-        emberMat.emissive.setRGB(1, 0.2 + 0.35 * clamp(heat, 0, 1), 0.04 + 0.12 * clamp(heat - 0.6, 0, 1));
+
       }
     }
 
@@ -1177,7 +1178,7 @@ const FLAME_SIDE = 0.009; // 炎の根元は先端の右下。炎は先端へ傾
       emberGlow.visible = true;
       emberGlow.position.copy(vA).addScaledVector(vAxis, 0.001);
       emberGlow.scale.setScalar(0.016 + 0.022 * heat);
-      emberGlowMat.opacity = clamp(heat * 0.55, 0, 0.7);
+      emberGlowMat.opacity = clamp(heat * 0.3, 0, 0.4);
     } else {
       emberLight.intensity = 0;
       emberGlow.visible = false;
