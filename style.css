@@ -230,3 +230,18 @@ h1 {
 .data-msg { margin: 0 0 0.75rem; font-weight: 700; color: var(--heading); }
 .data-msg.is-error { color: var(--warn); }
 .data-msg[hidden] { display: none; }
+
+/* 設定のチェックボックス（タップ領域 44px 以上） */
+.set-check {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.set-check input {
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  flex: none;
+}

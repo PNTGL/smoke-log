@@ -32,6 +32,8 @@ function defaultState() {
       monthlyLimit: 140,
       dayStartHour: 6,
       packs: [{ from: '2026-07-01', size: 14, price: 440 }],
+      animation: true,
+      sound: false,
     },
     records: [],
   };
@@ -87,6 +89,11 @@ export function validateData(d) {
       }
     }
   }
+  for (const key of ['animation', 'sound']) {
+    if (s[key] !== undefined && typeof s[key] !== 'boolean') {
+      return `settings.${key} が true / false ではありません`;
+    }
+  }
   return null;
 }
 
@@ -101,6 +108,8 @@ function normalize(d) {
     monthlyLimit: s.monthlyLimit ?? def.monthlyLimit,
     dayStartHour: s.dayStartHour ?? def.dayStartHour,
     packs: Array.isArray(s.packs) && s.packs.length ? s.packs : def.packs,
+    animation: s.animation ?? def.animation,
+    sound: s.sound ?? def.sound,
   };
   const records = d.records.map((r) => ({ id: r.id, ts: r.ts })).sort((a, b) => a.ts - b.ts);
   return { app: 'smoke-log', version: 1, settings, records };
@@ -501,6 +510,8 @@ function fillSettings() {
   $('set-size').value = String(pack.size);
   $('set-price').value = String(pack.price);
   hourSelect.value = String(settings.dayStartHour);
+  $('set-animation').checked = settings.animation;
+  $('set-sound').checked = settings.sound;
   clearSettingsErrors();
   hideSaved();
 }
@@ -550,11 +561,13 @@ $('set-form').addEventListener('submit', (e) => {
     monthlyLimit: v['set-limit'],
     dayStartHour: Number(hourSelect.value),
     packs,
+    animation: $('set-animation').checked,
+    sound: $('set-sound').checked,
   });
   $('set-saved').hidden = false;
 });
 
-for (const id of ['set-limit', 'set-size', 'set-price', 'set-hour']) {
+for (const id of ['set-limit', 'set-size', 'set-price', 'set-hour', 'set-animation', 'set-sound']) {
   $(id).addEventListener('input', hideSaved);
 }
 

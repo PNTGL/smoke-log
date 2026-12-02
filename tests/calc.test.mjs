@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   dayKey, monthInfo, countInMonth, countOnDay, countBeforeDay, remaining,
   todayTarget, formatTarget, paceDiff, formatPaceDiff, currentPack, activePack,
-  elapsedText, formatTime, jstInputToTs, tsToJstInput, formatDayLabel,
+  elapsedText, formatTime, jstInputToTs, tsToJstInput, formatDayLabel, timeBand, packLeft,
 } from "../calc.js";
 
 // 日本時間の年月日時分から ts を作る（JST − 9時間）
@@ -139,4 +139,18 @@ test("formatDayLabel", () => {
   assert.equal(formatDayLabel("2026-12-01"), "12月1日（火）");
   assert.equal(formatDayLabel("2026-12-06"), "12月6日（日）");
   assert.equal(formatDayLabel("2027-02-28"), "2月28日（日）");
+});
+
+test("timeBand: 境目", () => {
+  const cases = [[4, "night"], [5, "morning"], [9, "morning"], [10, "day"], [15, "day"],
+    [16, "evening"], [18, "evening"], [19, "night"], [23, "night"], [0, "night"]];
+  for (const [h, band] of cases) assert.equal(timeBand(h), band, String(h));
+});
+
+test("packLeft: 箱の残り", () => {
+  assert.equal(packLeft(0, 14), 14);
+  assert.equal(packLeft(1, 14), 13);
+  assert.equal(packLeft(14, 14), 0);
+  assert.equal(packLeft(15, 14), 13);
+  assert.equal(packLeft(28, 14), 0);
 });

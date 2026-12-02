@@ -210,3 +210,26 @@ export function formatDayLabel(key) {
   const w = WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
   return `${m}月${d}日（${w}）`;
 }
+
+/**
+ * 時刻の時間帯。
+ * @param {number} hour 0〜23 の整数（端末の現在時刻。SPEC「起動演出」のとおり）
+ * @returns {"morning" | "day" | "evening" | "night"} 朝 5〜9 / 昼 10〜15 / 夕 16〜18 / 夜 19〜4
+ */
+export function timeBand(hour) {
+  if (hour >= 5 && hour <= 9) return "morning";
+  if (hour >= 10 && hour <= 15) return "day";
+  if (hour >= 16 && hour <= 18) return "evening";
+  return "night";
+}
+
+/**
+ * 今の箱の残り本数。今月 0 本のときは 1 箱ぶん丸ごと。
+ * @param {number} monthCount 今月の本数
+ * @param {number} packSize 1箱の本数
+ * @returns {number} 0〜packSize
+ */
+export function packLeft(monthCount, packSize) {
+  const p = currentPack(monthCount, packSize);
+  return p ? packSize - p.nth : packSize;
+}
