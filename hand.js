@@ -36,194 +36,9 @@ function roundPoly(ctx, p, r) {
   }
   ctx.closePath();
 }
-// 点列をなめらかにつないだ閉じた塊
-function blob(ctx, p, keep) {
-  const n = p.length;
-  if (!keep) ctx.beginPath();
-  ctx.moveTo((p[n - 1][0] + p[0][0]) / 2, (p[n - 1][1] + p[0][1]) / 2);
-  for (let i = 0; i < n; i++) {
-    const a = p[i];
-    const b = p[(i + 1) % n];
-    ctx.quadraticCurveTo(a[0], a[1], (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
-  }
-  ctx.closePath();
-}
 function rrect(ctx, x, y, w, h, r) {
   ctx.beginPath();
   ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h);
-}
-
-// ---- 色 ----
-const SK = { hi: '#E2A87A', mid: '#C8875C', sh: '#9E6440', ol: '#7A4A30', nail: '#EBC3A5' };
-const SL = { base: '#5B4130', sh: '#3E2C20', cuff: '#2E2118' };
-
-// ---- 肌の「指」（先端が丸い、先細りの棒） ----
-function fillLimb(ctx, x1, y1, x2, y2, r1, r2, style, grow = 0) {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const len = Math.hypot(dx, dy) || 1;
-  const nx = -dy / len;
-  const ny = dx / len;
-  ctx.fillStyle = style;
-  ctx.beginPath();
-  ctx.moveTo(x1 + nx * (r1 + grow), y1 + ny * (r1 + grow));
-  ctx.lineTo(x2 + nx * (r2 + grow), y2 + ny * (r2 + grow));
-  ctx.lineTo(x2 - nx * (r2 + grow), y2 - ny * (r2 + grow));
-  ctx.lineTo(x1 - nx * (r1 + grow), y1 - ny * (r1 + grow));
-  ctx.closePath();
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(x1, y1, r1 + grow, 0, TAU);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(x2, y2, r2 + grow, 0, TAU);
-  ctx.fill();
-}
-
-function skinGrad(ctx, x1, y1, x2, y2, r) {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const len = Math.hypot(dx, dy) || 1;
-  let nx = -dy / len;
-  let ny = dx / len;
-  if (ny < 0) { nx = -nx; ny = -ny; }
-  const mx = (x1 + x2) / 2;
-  const my = (y1 + y2) / 2;
-  return lin(ctx, mx - nx * r, my - ny * r, mx + nx * r, my + ny * r,
-    [[0, '#EDB88C'], [0.28, SK.hi], [0.62, SK.mid], [1, SK.sh]]);
-}
-
-// 指1本：影 → 輪郭 → 肌 → ハイライト → しわ → 爪
-function finger(ctx, x1, y1, x2, y2, r1, r2, o = {}) {
-  const { shadow = true, nail = true, wrinkles = 2 } = o;
-  if (shadow) {
-    fillLimb(ctx, x1 + 5, y1 + 9, x2 + 5, y2 + 9, r1, r2, 'rgba(0,25,28,0.14)', 5);
-    fillLimb(ctx, x1 + 4, y1 + 7, x2 + 4, y2 + 7, r1, r2, 'rgba(0,25,28,0.22)', 1);
-  }
-  fillLimb(ctx, x1, y1, x2, y2, r1, r2, SK.ol, 1.6);
-  fillLimb(ctx, x1, y1, x2, y2, r1, r2, skinGrad(ctx, x1, y1, x2, y2, Math.max(r1, r2)));
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const len = Math.hypot(dx, dy) || 1;
-  const ux = dx / len;
-  const uy = dy / len;
-  let nx = -uy;
-  let ny = ux;
-  if (ny > 0) { nx = -nx; ny = -ny; } // 上側
-  const R = Math.max(r1, r2);
-  // 上側の艶
-  ctx.strokeStyle = 'rgba(255,236,214,0.4)';
-  ctx.lineWidth = Math.max(1.5, R * 0.18);
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(x1 + ux * len * 0.18 + nx * R * 0.55, y1 + uy * len * 0.18 + ny * R * 0.55);
-  ctx.lineTo(x1 + ux * len * 0.78 + nx * R * 0.5, y1 + uy * len * 0.78 + ny * R * 0.5);
-  ctx.stroke();
-  // 関節のしわ
-  ctx.strokeStyle = 'rgba(122,74,48,0.55)';
-  ctx.lineWidth = 1.2;
-  for (let j = 0; j < wrinkles; j++) {
-    const f = 0.42 + j * 0.2;
-    const cx = x1 + ux * len * f;
-    const cy = y1 + uy * len * f;
-    for (let s = -1; s <= 1; s++) {
-      const off = s * 3.2;
-      ctx.beginPath();
-      ctx.moveTo(cx - ux * off + nx * R * 0.7 - ux * 1, cy - uy * off + ny * R * 0.7 - uy * 1);
-      ctx.quadraticCurveTo(cx - ux * off + nx * R * 0.1 + ux * 2.5, cy - uy * off + ny * R * 0.1 + uy * 2.5,
-        cx - ux * off - nx * R * 0.35, cy - uy * off - ny * R * 0.35);
-      ctx.stroke();
-    }
-  }
-  if (nail) {
-    const nr = R * 0.62;
-    const nx0 = x2 - ux * (r2 * 0.95) + nx * r2 * 0.06;
-    const ny0 = y2 - uy * (r2 * 0.95) + ny * r2 * 0.06;
-    ctx.save();
-    ctx.translate(nx0, ny0);
-    ctx.rotate(Math.atan2(uy, ux));
-    ctx.beginPath();
-    ctx.ellipse(0, 0, nr * 0.95, nr * 0.72, 0, 0, TAU);
-    ctx.fillStyle = SK.nail;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(122,74,48,0.6)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.ellipse(-nr * 0.1, -nr * 0.25, nr * 0.5, nr * 0.2, 0, 0, TAU);
-    ctx.fillStyle = 'rgba(255,255,255,0.55)';
-    ctx.fill();
-    ctx.restore();
-  }
-  ctx.lineCap = 'butt';
-}
-
-// ---- 袖 ----
-function sleeve(ctx, cx, cy, dx, dy, half, side) {
-  // (dx,dy) は袖口から腕の奥へ向かう単位ベクトル。side は袖の暗い側（+1 右 / -1 左）
-  const px = dy; // 袖口の線の向き
-  const py = -dx;
-  const a = [cx - px * half, cy - py * half];
-  const b = [cx + px * half, cy + py * half];
-  const L = 520;
-  const widen = 0.12;
-  const a2 = [a[0] + dx * L - px * L * widen, a[1] + dy * L - py * L * widen];
-  const b2 = [b[0] + dx * L + px * L * widen, b[1] + dy * L + py * L * widen];
-  const g = lin(ctx, a[0], a[1], b[0], b[1],
-    side > 0 ? [[0, '#6A4D39'], [0.55, SL.base], [1, SL.sh]] : [[0, SL.sh], [0.45, SL.base], [1, '#6A4D39']]);
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.moveTo(a[0], a[1]);
-  ctx.lineTo(b[0], b[1]);
-  ctx.lineTo(b2[0], b2[1]);
-  ctx.lineTo(a2[0], a2[1]);
-  ctx.closePath();
-  ctx.fill();
-  // しわの陰
-  ctx.strokeStyle = 'rgba(62,44,32,0.7)';
-  ctx.lineWidth = 3;
-  ctx.lineCap = 'round';
-  for (let i = 0; i < 4; i++) {
-    const f = (i + 0.7) / 4.4;
-    const sx = lerp(a[0], b[0], 0.2 + 0.15 * ((i * 5) % 4)) + dx * (46 + i * 52);
-    const sy = lerp(a[1], b[1], 0.2 + 0.15 * ((i * 5) % 4)) + dy * (46 + i * 52);
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    ctx.quadraticCurveTo(sx + px * 26 + dx * 6, sy + py * 26 + dy * 6, sx + px * (46 + f * 20), sy + py * (46 + f * 20) + dy * 14);
-    ctx.stroke();
-  }
-  ctx.lineCap = 'butt';
-  // 袖口
-  const t = 24;
-  ctx.fillStyle = lin(ctx, a[0], a[1], b[0], b[1], [[0, '#3A291D'], [0.5, SL.cuff], [1, '#241A12']]);
-  ctx.beginPath();
-  ctx.moveTo(a[0], a[1]);
-  ctx.lineTo(b[0], b[1]);
-  ctx.lineTo(b[0] + dx * t, b[1] + dy * t);
-  ctx.lineTo(a[0] + dx * t, a[1] + dy * t);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(a[0] + dx * t, a[1] + dy * t);
-  ctx.lineTo(b[0] + dx * t, b[1] + dy * t);
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(255,230,200,0.14)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(a[0], a[1]);
-  ctx.lineTo(b[0], b[1]);
-  ctx.stroke();
-}
-
-function palm(ctx, pts, cx, cy, R) {
-  blob(ctx, pts);
-  ctx.lineWidth = 3.4;
-  ctx.strokeStyle = SK.ol;
-  ctx.stroke();
-  ctx.fillStyle = rad(ctx, cx, cy, R, [[0, '#EDB88C'], [0.35, SK.hi], [0.72, SK.mid], [1, SK.sh]]);
-  ctx.fill();
 }
 
 // ---- 背景（画面座標） ----
@@ -390,136 +205,7 @@ function drawBox(ctx, left, size, f) {
   }
 }
 
-// ---- 親指（折れ線の太い棒。塊の中では輪郭線を描かず一体に見せる） ----
-function thumb(ctx, P, R, o = {}) {
-  const { mass = null, nail = true } = o;
-  const segs = P.length - 1;
-  const outside = (fn) => {
-    ctx.save();
-    if (mass) {
-      ctx.beginPath();
-      ctx.rect(-4000, -4000, 9000, 9000);
-      blob(ctx, mass, true);
-      ctx.clip('evenodd');
-    }
-    fn();
-    ctx.restore();
-  };
-  outside(() => {
-    for (let i = 0; i < segs; i++) {
-      fillLimb(ctx, P[i][0] + 5, P[i][1] + 9, P[i + 1][0] + 5, P[i + 1][1] + 9, R[i], R[i + 1], 'rgba(0,25,28,0.14)', 5);
-      fillLimb(ctx, P[i][0] + 4, P[i][1] + 7, P[i + 1][0] + 4, P[i + 1][1] + 7, R[i], R[i + 1], 'rgba(0,25,28,0.22)', 1);
-    }
-    for (let i = 0; i < segs; i++) fillLimb(ctx, P[i][0], P[i][1], P[i + 1][0], P[i + 1][1], R[i], R[i + 1], SK.ol, 1.6);
-  });
-  for (let i = 0; i < segs; i++) {
-    const [x1, y1] = P[i];
-    const [x2, y2] = P[i + 1];
-    fillLimb(ctx, x1, y1, x2, y2, R[i], R[i + 1], skinGrad(ctx, x1, y1, x2, y2, Math.max(R[i], R[i + 1])));
-  }
-  // 付け根のなじませ
-  ctx.fillStyle = rad(ctx, P[0][0], P[0][1], R[0] * 1.3, [[0, 'rgba(214,150,104,0.9)'], [1, 'rgba(214,150,104,0)']]);
-  ctx.beginPath();
-  ctx.arc(P[0][0], P[0][1], R[0] * 1.3, 0, TAU);
-  ctx.fill();
-  ctx.lineCap = 'round';
-  for (let i = 0; i < segs; i++) {
-    const [x1, y1] = P[i];
-    const [x2, y2] = P[i + 1];
-    const len = Math.hypot(x2 - x1, y2 - y1);
-    const ux = (x2 - x1) / len;
-    const uy = (y2 - y1) / len;
-    let nx = -uy;
-    let ny = ux;
-    if (ny > 0) { nx = -nx; ny = -ny; }
-    const r = (R[i] + R[i + 1]) / 2;
-    ctx.strokeStyle = 'rgba(255,236,214,0.4)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(x1 + ux * len * 0.2 + nx * r * 0.55, y1 + uy * len * 0.2 + ny * r * 0.55);
-    ctx.lineTo(x1 + ux * len * 0.8 + nx * r * 0.5, y1 + uy * len * 0.8 + ny * r * 0.5);
-    ctx.stroke();
-    if (i === 0) {
-      // 関節のしわ
-      ctx.strokeStyle = 'rgba(122,74,48,0.5)';
-      ctx.lineWidth = 1.2;
-      for (let s = -1; s <= 1; s++) {
-        const cx = x2 + ux * s * 3.2;
-        const cy = y2 + uy * s * 3.2;
-        ctx.beginPath();
-        ctx.moveTo(cx + nx * r * 0.7, cy + ny * r * 0.7);
-        ctx.quadraticCurveTo(cx + ux * 3, cy + uy * 3, cx - nx * r * 0.3, cy - ny * r * 0.3);
-        ctx.stroke();
-      }
-    }
-  }
-  ctx.lineCap = 'butt';
-  if (nail) {
-    const [x2, y2] = P[segs];
-    const [x1, y1] = P[segs - 1];
-    const ang = Math.atan2(y2 - y1, x2 - x1);
-    const nr = R[segs] * 0.68;
-    ctx.save();
-    ctx.translate(x2 - Math.cos(ang) * R[segs] * 0.9, y2 - Math.sin(ang) * R[segs] * 0.9);
-    ctx.rotate(ang);
-    ctx.beginPath();
-    ctx.ellipse(0, 0, nr * 0.95, nr * 0.72, 0, 0, TAU);
-    ctx.fillStyle = SK.nail;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(122,74,48,0.6)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.ellipse(-nr * 0.1, -nr * 0.25, nr * 0.5, nr * 0.2, 0, 0, TAU);
-    ctx.fillStyle = 'rgba(255,255,255,0.55)';
-    ctx.fill();
-    ctx.restore();
-  }
-}
-
-// 指先だけが裏からのぞく指（箱・胴の陰を付ける）
-function peekTip(ctx, baseX, y, tipX, r, shadeX) {
-  finger(ctx, baseX, y, tipX, y + 1, r, r * 0.88, { shadow: false, nail: false, wrinkles: 0 });
-  fillLimb(ctx, baseX, y, tipX, y + 1, r, r * 0.88,
-    lin(ctx, shadeX, 0, tipX, 0, [[0, 'rgba(30,15,8,0.6)'], [0.7, 'rgba(30,15,8,0.12)'], [1, 'rgba(30,15,8,0)']]));
-}
-
-// ---- 左手：手の塊は箱の左端の外、親指は塊から、ほかの4本は箱の裏 ----
-const L_TIPS = [
-  { y: 470, tip: 228, r: 14 },
-  { y: 504, tip: 225, r: 13.5 },
-  { y: 537, tip: 223, r: 12.5 },
-  { y: 568, tip: 222, r: 12 },
-];
-const L_MASS = [[-170, 452], [-60, 432], [10, 434], [28, 441], [44, 433], [55, 470], [58, 540], [70, 592], [62, 640], [44, 770], [-170, 790]];
-const L_THUMB = [[44, 578], [88, 544], [125, 488]];
-const L_THUMB_R = [18, 16, 13.5];
-
-function drawLeftBack(ctx) {
-  for (const f of L_TIPS) peekTip(ctx, 150, f.y, f.tip, f.r, BX1 + 12);
-}
-
-function drawLeftFront(ctx, f) {
-  palm(ctx, L_MASS, 10, 570, 135);
-  sleeve(ctx, -30, 704, -0.19, 0.98, 160, -1);
-  thumb(ctx, L_THUMB, L_THUMB_R, { mass: L_MASS });
-  if (f > 0) {
-    ctx.strokeStyle = `rgba(255,190,115,${0.8 * f})`;
-    ctx.lineWidth = 2.2;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.arc(125, 488, 14.5, -2.3, -0.4);
-    ctx.stroke();
-    for (const t of L_TIPS) {
-      ctx.beginPath();
-      ctx.arc(t.tip - 2, t.y, t.r * 0.88 + 1, -1.1, 1.1);
-      ctx.stroke();
-    }
-    ctx.lineCap = 'butt';
-  }
-}
-
-// ---- ライターと右手 ----
+// ---- ライター ----
 const LX0 = 246;  // 胴の左
 const LX1 = 326;  // 胴の右
 const LY0 = 420;  // 胴の上
@@ -702,54 +388,6 @@ function drawWheel(ctx, phi) {
   ctx.fill();
 }
 
-const R_TIPS = [
-  { y: 484, tip: LX0 - 10, r: 10.5 },
-  { y: 509, tip: LX0 - 14, r: 10 },
-  { y: 534, tip: LX0 - 8, r: 9.5 },
-];
-const R_MASS = [[314, 482], [332, 470], [346, 479], [360, 468], [374, 477], [392, 470], [560, 480], [570, 640], [430, 780], [300, 780], [296, 560]];
-
-// 親指の先の位置（時間で動く）。ホイールの近くまで動く。
-function thumbTip(t) {
-  const idle = [LX0 + 14, LY0 + 12];
-  if (t < 0) return idle;
-  const flick = [LX0 + 24, LY0 - 16];
-  const press = [WHEEL[0] + 17, WHEEL[1] - 22];
-  const done = [WHEEL[0] + 17, WHEEL[1] - 10];
-  const mix = (a, b, u) => [lerp(a[0], b[0], u), lerp(a[1], b[1], u)];
-  if (t < 70) return mix(idle, flick, easeOut(t / 70));
-  if (t < 130) return flick;
-  if (t < 260) return mix(flick, press, smooth((t - 130) / 130));
-  if (t < 300) return press;
-  if (t < 380) return mix(press, done, smooth((t - 300) / 80));
-  return done;
-}
-
-function drawRightBack(ctx) {
-  for (const f of R_TIPS) peekTip(ctx, LX0 + 60, f.y, f.tip, f.r, LX0 + 2);
-  palm(ctx, R_MASS, 380, 590, 150);
-  sleeve(ctx, 400, 706, 0.19, 0.98, 160, 1);
-}
-
-function drawRightFront(ctx, t, f) {
-  const [tx, ty] = thumbTip(t);
-  thumb(ctx, [[345, 525], [tx, ty]], [17.5, 13], { mass: R_MASS });
-  if (f > 0) {
-    ctx.strokeStyle = `rgba(255,190,115,${0.8 * f})`;
-    ctx.lineWidth = 2.2;
-    ctx.lineCap = 'round';
-    for (const g of R_TIPS) {
-      ctx.beginPath();
-      ctx.arc(g.tip + 1, g.y, g.r * 0.88 + 1, 2.0, 4.4);
-      ctx.stroke();
-    }
-    ctx.beginPath();
-    ctx.arc(tx, ty, 13.5, 2.4, 4.7);
-    ctx.stroke();
-    ctx.lineCap = 'butt';
-  }
-}
-
 // ---- 炎と火花 ----
 function flameShape(ctx, x, y, hgt, wid, tipX) {
   ctx.beginPath();
@@ -872,14 +510,11 @@ export function drawHand(ctx, w, h, opts) {
 
   ctx.save();
   ctx.translate(0, bobL);
-  drawLeftBack(ctx);
   drawBox(ctx, left, size, fl);
-  drawLeftFront(ctx, fl);
   ctx.restore();
 
   ctx.save();
   ctx.translate(0, bobR);
-  drawRightBack(ctx);
   if (open) {
     drawBody(ctx, shine, true);
     drawChimney(ctx);
@@ -900,7 +535,6 @@ export function drawHand(ctx, w, h, opts) {
     ctx.quadraticCurveTo(LX0 + 1, LY0 + 1, LX0 + 11, LY0 + 1);
     ctx.stroke();
   }
-  drawRightFront(ctx, t, fl);
   ctx.restore();
 
   if (fl > 0) {
