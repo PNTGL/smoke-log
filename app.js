@@ -674,6 +674,8 @@ const canvases = {
   scene: { el: $('scene'), parent: sceneWrap, w: 0, h: 0 },
 };
 const hand = { shown: false, phase: 'idle', startedAt: 0, offset: 0, duration: 0, token: 0 };
+let hand3d = null;        // 3D の手元画面（T14c）。使えなければ null のまま 2D（hand.js）で描く
+let hand3dTried = false;
 let frameNo = 0;
 let lastDraw = 0;
 let rafId = 0;
@@ -686,6 +688,12 @@ function layoutHandCanvas(c) {
   const cw = c.parent.clientWidth;
   const ch = c.parent.clientHeight;
   if (!cw || !ch) return;
+  if (hand3d) {
+    c.w = cw;
+    c.h = ch;
+    hand3d.resize(cw, ch);
+    return;
+  }
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   c.w = cw;
   c.h = ch;
@@ -735,9 +743,13 @@ function drawAll(now) {
     if (c.w) {
       const { left, size } = currentLeft();
       const t = hand.phase === 'igniting' ? hand.offset + (now - hand.startedAt) : null;
-      const g = c.el.getContext('2d');
-      g.setTransform(c.dpr, 0, 0, c.dpr, 0, 0);
-      drawHand(g, c.w, c.h, { t, phase: hand.phase, left, size, time: now });
+      if (hand3d) {
+        hand3d.render({ t, phase: hand.phase, left, size, time: now });
+      } else {
+        const g = c.el.getContext('2d');
+        g.setTransform(c.dpr, 0, 0, c.dpr, 0, 0);
+        drawHand(g, c.w, c.h, { t, phase: hand.phase, left, size, time: now });
+      }
     }
   } else if (sceneVisible()) {
     const c = canvases.scene;
@@ -770,7 +782,41 @@ function relayout() {
   drawAll(performance.now());
 }
 
+// 3D を試す。できたら 3D の canvas を #hand に入れて 2D の canvas を隠す。失敗したら 2D のまま
+async function tryHand3D() {
+  if (hand3dTried) return;
+  hand3dTried = true;
+  let h3 = null;
+  try {
+    const mod = await import('./hand3d.js');
+    h3 = await mod.createHand3D(handEl);
+    h3.canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      if (hand3d !== h3) return;
+      hand3d = null;
+      h3.canvas.remove();
+      canvases.hand.el.style.display = '';
+      canvases.hand.w = 0;
+      drawAll(performance.now());
+    });
+    h3.canvas.style.display = 'block';
+    h3.canvas.style.position = 'absolute';
+    h3.canvas.style.left = '0';
+    h3.canvas.style.top = '0';
+    canvases.hand.el.after(h3.canvas);
+    canvases.hand.el.style.display = 'none';
+    hand3d = h3;
+    canvases.hand.w = 0;
+    drawAll(performance.now());
+    ensureLoop();
+  } catch {
+    if (h3) { try { h3.dispose(); } catch { /* 無視 */ } }
+    hand3d = null;
+  }
+}
+
 function showHand(phase, offset = 0, duration = 0) {
+  tryHand3D();
   hand.token++;
   hand.shown = true;
   hand.phase = phase;
