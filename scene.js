@@ -1202,7 +1202,7 @@ function paintCamp(Z, frame) {
 
 // ---------- 人物の煙（最後の記録から9分間） ----------
 const SMOKE_MS = 540000;
-const BREATH_COL = { morning: '#F4F2EC', day: '#FAFAF6', evening: '#FFF0DA', night: '#D6E2F6' };
+const BREATH_COL = { morning: '#F4F2EC', day: '#FAFAF6', evening: '#FFF0DA', night: '#E2EAF8' };
 // (ox, oy) は口元。hgt は筋の高さ。smoke は経過ミリ秒。
 function breathSmoke(band, frame, smoke, ox, oy, hgt, dir = 1) {
   const rem = SMOKE_MS - smoke;
@@ -1210,16 +1210,40 @@ function breathSmoke(band, frame, smoke, ox, oy, hgt, dir = 1) {
   const g = 1 - 0.3 * clampN(smoke / SMOKE_MS, 0, 1); // 9分かけて少しずつ薄く
   const n = Math.round(14 * g * f);
   const col = BREATH_COL[band] || BREATH_COL.day;
-  const amp = hgt > 12 ? 1.4 : 0.8;
-  for (let i = 0; i < n; i++) {
-    const L = Math.round(hgt * (hgt > 12 ? 0.9 : 1.4)) + Math.floor(hs(i, 91) * 4);
-    const p = ((frame + Math.floor(hs(i, 92) * L)) % L) / L;
-    const ph = hs(i, 93) * 6.28;
-    const x = ox + dir * p * (hgt > 12 ? 2.5 + hs(i, 94) * 2.5 : 0.8 + hs(i, 94) * 1.2) + Math.sin(p * 5 + ph) * amp * (0.3 + p);
-    const y = oy - p * hgt;
-    const a = (hgt > 12 ? 0.42 + 0.1 * hs(i, 95) : 0.36 + 0.16 * hs(i, 95)) * (1 - p * p * 0.8) * (0.5 + 0.5 * g * f) * (p < 0.08 ? p / 0.08 : 1);
-    if (a < 0.02) continue;
-    R(rgba(col, a), x, y, 1, 1);
+  const big = hgt > 12;
+  const amp = big ? 2.2 : 1.0;
+  const drift = big ? 5 : 1.5;
+  const life = 0.5 + 0.5 * g * f;
+  if (n > 0) {
+    // つながった細い筋（ゆらゆら揺れながら昇る）。ところどころ途切れて、たなびいて見える。
+    for (let strand = 0; strand < (big ? 2 : 1); strand++) {
+      const ph = strand * 2.1;
+      const base = (big ? 0.72 : 0.6) * (strand ? 0.55 : 1);
+      for (let k = 1; k <= hgt; k++) {
+        const p = k / hgt;
+        const gap = Math.sin(p * 9 - frame * 0.45 + ph * 3);
+        if (gap > 0.72) continue;
+        const x = ox + dir * drift * p * p + Math.sin(p * 4.5 - frame * 0.3 + ph) * amp * (0.15 + p);
+        const y = oy - k;
+        const a = base * Math.pow(1 - p, 1.1) * life * (p < 0.06 ? p / 0.06 : 1);
+        if (a < 0.03) continue;
+        R(rgba(col, a), x, y, p < 0.35 && big ? 2 : 1, 1); // 口元に近いところは2ドット幅
+      }
+    }
+  }
+  if (big && n > 0) {
+    // 吐いた一息：約4秒に1回、小さなかたまりが昇りながら広がって消える
+    const q = frame % 40;
+    if (q < 18) {
+      const t = q / 18;
+      const a = 0.75 * (1 - t) * life;
+      const pw = 3 + Math.round(t * 3);
+      const ph2 = 2 + Math.round(t * 1.5);
+      const px = ox + dir * (2 + t * 6) - (dir < 0 ? pw : 0);
+      const py = oy - 2 - t * hgt * 0.55;
+      R(rgba(col, a), px, py, pw, ph2);
+      R(rgba(col, a * 0.6), px + 1, py - 1, pw - 2, 1);
+    }
   }
 }
 function paintBreath(Z, frame, smoke) {
