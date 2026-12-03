@@ -212,15 +212,23 @@ export function formatDayLabel(key) {
 }
 
 /**
- * 時刻の時間帯。
- * @param {number} hour 0〜23 の整数（端末の現在時刻。SPEC「起動演出」のとおり）
- * @returns {"morning" | "day" | "evening" | "night"} 朝 5〜9 / 昼 10〜15 / 夕 16〜18 / 夜 19〜4
+ * 時刻の時間帯（遠景シーンの場面。SPEC「起動演出」の11の時間帯の表）。
+ * @param {number} hour 0〜23 の整数（端末の現在時刻）
+ * @returns {"dawn" | "early" | "morning" | "forenoon" | "noon" | "afternoon" | "dusk" | "sunset" | "night" | "late" | "midnight"}
+ *   夜明け 4 / 早朝 5〜6 / 朝 7〜8 / 昼前 9〜10 / 昼 11〜12 / 昼過ぎ 13〜15 / 夕暮れ 16 / 日没 17 / 夜 18〜20 / 夜更け 21〜23 / 深夜 0〜3
  */
 export function timeBand(hour) {
-  if (hour >= 5 && hour <= 9) return "morning";
-  if (hour >= 10 && hour <= 15) return "day";
-  if (hour >= 16 && hour <= 18) return "evening";
-  return "night";
+  if (hour === 4) return "dawn";
+  if (hour >= 5 && hour <= 6) return "early";
+  if (hour >= 7 && hour <= 8) return "morning";
+  if (hour >= 9 && hour <= 10) return "forenoon";
+  if (hour >= 11 && hour <= 12) return "noon";
+  if (hour >= 13 && hour <= 15) return "afternoon";
+  if (hour === 16) return "dusk";
+  if (hour === 17) return "sunset";
+  if (hour >= 18 && hour <= 20) return "night";
+  if (hour >= 21 && hour <= 23) return "late";
+  return "midnight";
 }
 
 /**
