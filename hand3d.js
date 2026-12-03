@@ -177,28 +177,42 @@ function makePaperGrain() {
   return c;
 }
 
-function makeCork() {
+// 吸い口（フィルター）の断面：中心は白っぽいアセテート、外周にコルク色の巻紙の細い輪
+function makeFilterEnd() {
   const [c, g] = canvasOf(128, 128);
-  g.fillStyle = '#F2EEE4';
+  g.fillStyle = '#d9a060';
   g.fillRect(0, 0, 128, 128);
-  g.fillStyle = '#D9A060';
+  g.fillStyle = '#f3efe4';
   g.beginPath();
-  g.arc(64, 64, 50, 0, TAU);
+  g.arc(64, 64, 55, 0, TAU);
   g.fill();
-  g.strokeStyle = 'rgba(160,160,150,0.5)';
-  g.lineWidth = 2;
+  g.strokeStyle = 'rgba(190,176,150,0.7)'; // 巻紙とアセテートの境目
+  g.lineWidth = 1.5;
   g.beginPath();
   g.arc(64, 64, 55, 0, TAU);
   g.stroke();
   const r = rng(21);
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 260; i++) { // アセテート繊維のつぶ
     const a = r() * TAU;
-    const d = Math.sqrt(r()) * 46;
-    g.fillStyle = r() < 0.6 ? 'rgba(110,64,26,0.55)' : 'rgba(245,200,140,0.5)';
+    const d = Math.sqrt(r()) * 52;
+    g.fillStyle = r() < 0.6 ? 'rgba(200,192,172,0.55)' : 'rgba(255,255,250,0.7)';
     g.beginPath();
-    g.arc(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, 1 + r() * 2, 0, TAU);
+    g.arc(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, 0.8 + r() * 1.6, 0, TAU);
     g.fill();
   }
+  return c;
+}
+
+// 箱の中のたばこの側面：上の吸い口側はコルク色の巻紙、下は白い巻紙（v=1 が上）
+function makeBoxCigSide(corkFrac) {
+  const [c, g] = canvasOf(64, 256);
+  g.fillStyle = '#f4f1ea';
+  g.fillRect(0, 0, 64, 256);
+  const h = Math.round(256 * corkFrac);
+  g.fillStyle = '#dca765';
+  g.fillRect(0, 0, 64, h);
+  g.fillStyle = 'rgba(120,80,40,0.35)'; // 巻紙との境目
+  g.fillRect(0, h, 64, 2);
   return c;
 }
 
@@ -708,9 +722,14 @@ export async function createHand3D(container) {
   // たばこ（奥・手前の2列。手前の列の左から減る）
   const cigGroup = new THREE.Group();
   box.add(cigGroup);
-  const cigSideMat = keep(new THREE.MeshStandardMaterial({ color: 0xf4f1ea, roughness: 0.85, envMapIntensity: 0.4 }));
-  const corkTex = keep(tex(makeCork(), true));
+  // 箱のたばこは吸い口（フィルター）を上にして収める。口からのぞくのは吸い口の断面と、コルク色の巻紙
+  const cigTopH = BHF + 0.0035 - 0.003;
+  const cigSideMat = keep(new THREE.MeshStandardMaterial({
+    map: keep(tex(makeBoxCigSide(Math.min(1, CIG_FILTER / cigTopH)), true)), roughness: 0.85, envMapIntensity: 0.4,
+  }));
+  const corkTex = keep(tex(makeFilterEnd(), true));
   const cigTopMat = keep(new THREE.MeshStandardMaterial({ map: corkTex, roughness: 0.9, envMapIntensity: 0.3 }));
+  const cigTobaccoMat = keep(new THREE.MeshStandardMaterial({ color: 0x4a2c14, roughness: 1 })); // 底側（見えない）
   const cigs = [];
   let cigKey = '';
   function buildCigs(size) {
@@ -724,7 +743,7 @@ export async function createHand3D(container) {
     const geo = keep(new THREE.CylinderGeometry(r, r, top - 0.003, 20, 1));
     for (let row = 0; row < 2; row++) {
       for (let c = 0; c < cols; c++) {
-        const m = new THREE.Mesh(geo, [cigSideMat, cigTopMat, cigSideMat]);
+        const m = new THREE.Mesh(geo, [cigSideMat, cigTopMat, cigTobaccoMat]);
         m.position.set((c - (cols - 1) / 2) * pitch, 0.003 + (top - 0.003) / 2, row === 0 ? 0.0042 : -0.0042);
         m.castShadow = false;
         m.receiveShadow = true;
