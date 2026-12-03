@@ -141,10 +141,18 @@ test("formatDayLabel", () => {
   assert.equal(formatDayLabel("2027-02-28"), "2月28日（日）");
 });
 
-test("timeBand: 境目", () => {
-  const cases = [[4, "night"], [5, "morning"], [9, "morning"], [10, "day"], [15, "day"],
-    [16, "evening"], [18, "evening"], [19, "night"], [23, "night"], [0, "night"]];
+test("timeBand: 11の時間帯の境目", () => {
+  const cases = [[3, "midnight"], [4, "dawn"], [5, "early"], [6, "early"], [7, "morning"], [8, "morning"],
+    [9, "forenoon"], [10, "forenoon"], [11, "noon"], [12, "noon"], [13, "afternoon"], [15, "afternoon"],
+    [16, "dusk"], [17, "sunset"], [18, "night"], [20, "night"], [21, "late"], [23, "late"], [0, "midnight"]];
   for (const [h, band] of cases) assert.equal(timeBand(h), band, String(h));
+});
+
+test("timeBand: 0〜23 のどの時刻も11の値のどれかになる", () => {
+  const all = new Set(["dawn", "early", "morning", "forenoon", "noon", "afternoon", "dusk", "sunset", "night", "late", "midnight"]);
+  const seen = new Set();
+  for (let h = 0; h < 24; h++) { assert.ok(all.has(timeBand(h)), String(h)); seen.add(timeBand(h)); }
+  assert.equal(seen.size, 11);
 });
 
 test("packLeft: 箱の残り", () => {
