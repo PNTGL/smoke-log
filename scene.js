@@ -1,17 +1,29 @@
-// 遠景シーン（T15b）。DOM・localStorage・Date.now() は触らない。
-// drawScene(ctx, w, h, { band, frame, smoke }) だけを公開する。
-// 動かない部分（空・地形・近景の岩）は (band, w, h) ごとに一度だけ OffscreenCanvas に描いて使い回し、
-// 毎フレームは動く部分（雲・星の瞬き・霞・人物・炎・煙）だけを描く。
+// 遠景シーン（ドットアニメーション全面刷新版）。
+// DOM・localStorage・Date.now() は一切参照せず、drawScene(ctx, w, h, { band, frame, smoke }) のみを公開する。
+// 静的な空・地形は OffscreenCanvas にキャッシュし、焚き火の照り返しや煙のパフもディザ済みスタンプを使い回す。
+// 人物は胴体・頭・脚・関節付きの腕を同一の SpriteBuffer に合成してから一括で1pxアウトラインとリムライトを付ける。
 
-// ---------- 小さな道具 ----------
-let G = null; // いま描いている先
-function R(c, x, y, w = 1, h = 1) {
-  G.fillStyle = c;
-  G.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+// ---------- 基本ユーティリティ ----------
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// 4×4 Bayer ディザ行列
+const BAYER = [
+  0, 8, 2, 10,
+  12, 4, 14, 6,
+  3, 11, 1, 9,
+  15, 7, 13, 5,
+];
+const bayer = (x, y) => (BAYER[((y & 3) << 2) | (x & 3)] + 0.5) / 16;
+
+function hs(a, b = 0) {
+  let h = (Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
-const clampN = (v, a, b) => (v < a ? a : v > b ? b : v);
+
 function mulberry32(a) {
-  return function () {
+  return () => {
     a |= 0;
     a = (a + 0x6d2b79f5) | 0;
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
@@ -19,17 +31,28 @@ function mulberry32(a) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-function hs(a, b = 0) {
-  let h = (Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263)) | 0;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-}
+
 function vnoise(x, s) {
   const i = Math.floor(x);
   const f = x - i;
   const u = f * f * (3 - 2 * f);
   return hs(i, s) * (1 - u) + hs(i + 1, s) * u;
 }
+
+function vn2(x, y, s) {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const fx = x - xi;
+  const fy = y - yi;
+  const u = fx * fx * (3 - 2 * fx);
+  const v = fy * fy * (3 - 2 * fy);
+  const a = hs(xi * 7 + s, yi);
+  const b = hs(xi * 7 + 7 + s, yi);
+  const c = hs(xi * 7 + s, yi + 1);
+  const d = hs(xi * 7 + 7 + s, yi + 1);
+  return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+}
+
 const rgbCache = new Map();
 function rgb(c) {
   let v = rgbCache.get(c);
@@ -40,1597 +63,1816 @@ function rgb(c) {
   }
   return v;
 }
+
 function hex(r, g, b) {
-  const q = (v) => Math.round(clampN(v, 0, 255));
+  const q = (v) => Math.round(clamp(v, 0, 255));
   return '#' + ((1 << 24) | (q(r) << 16) | (q(g) << 8) | q(b)).toString(16).slice(1);
 }
-function mix(a, b, t) {
-  const A = rgb(a);
-  const B = rgb(b);
-  return hex(A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, A[2] + (B[2] - A[2]) * t);
-}
-function rgba(c, a) {
-  const v = rgb(c);
-  return `rgba(${v[0]},${v[1]},${v[2]},${Math.round(a * 1000) / 1000})`;
-}
-function ellipseRows(cx, cy, rx, ry, c) {
-  for (let dy = -ry; dy <= ry; dy++) {
-    const half = Math.round(rx * Math.sqrt(Math.max(0, 1 - (dy / (ry + 0.5)) ** 2)));
-    R(c, cx - half, cy + dy, 2 * half + 1, 1);
-  }
-}
-// 上下に並べた色の帯。境目は市松でなじませる。
-function gradRows(cols, y0, y1, w) {
-  const n = cols.length;
-  const Hh = y1 - y0;
-  const edge = (i) => y0 + Math.round((i * Hh) / n);
-  for (let i = 0; i < n; i++) R(cols[i], 0, edge(i), w, edge(i + 1) - edge(i));
-  for (let i = 1; i < n; i++) {
-    const yb = edge(i);
-    for (let x = 0; x < w; x++) {
-      if (x % 4 === 0) R(cols[i], x, yb - 2, 1, 1);
-      if ((x & 1) === 0) R(cols[i], x, yb - 1, 1, 1);
-      if ((x & 1) === 1) R(cols[i - 1], x, yb, 1, 1);
-      if (x % 4 === 2) R(cols[i - 1], x, yb + 1, 1, 1);
-    }
-  }
-}
 
-// ---------- 時間帯ごとの設定（11通り。描画関数はこの表を見て描く） ----------
-// 色の停止点から n 本の帯の色を作る
-function ramp(stops, n) {
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const p = (i / (n - 1)) * (stops.length - 1);
-    const k = Math.min(stops.length - 2, Math.floor(p));
-    out.push(mix(stops[k], stops[k + 1], p - k));
+const mixCache = new Map();
+function mix(a, b, t) {
+  const qt = Math.round(clamp(t, 0, 1) * 20) / 20;
+  const key = a + b + qt;
+  let out = mixCache.get(key);
+  if (!out) {
+    const A = rgb(a);
+    const B = rgb(b);
+    out = hex(A[0] + (B[0] - A[0]) * qt, A[1] + (B[1] - A[1]) * qt, A[2] + (B[2] - A[2]) * qt);
+    if (mixCache.size > 512) mixCache.clear();
+    mixCache.set(key, out);
   }
   return out;
 }
-// 項目の意味：
-//   near：構図（true=近景の岩棚 / false=引いた荒野）
-//   dir：光の向き（-1=左から、1=右から）、k・a：地形の色味（掛ける・足す）、hm：霞の強さ、hzc：地平線の色
-//   mist・mistA：霧の色と濃さ、fog：谷の朝霧、haze：[流れる霞の濃さ, 本数]、shimmer：陽炎のずれ幅（0=なし）
-//   sky：空の色の帯、sun：太陽（x は幅比、dy は地平線からのずれ、yf は高さ比）、moon：月、stars：星の数、starY：星を置く高さ比、
-//   starB：星の最低の明るさ、mw：天の川の濃さ（0=なし）、clouds：雲の種類、rim：稜線の縁の色、shLen・shA：メサの影
-//   cast：人物の影 [向き, 長さ]（引いた荒野）、pose：人物の姿勢（近景）、fire：火の大きさ、hp：近景の丘の色、breath：人物の煙の色
-const BANDS = {
-  dawn: {
-    near: true, dir: -1, k: [0.26, 0.26, 0.42], a: [16, 12, 34], hm: 0.7, hzc: '#8A6078', mist: '#6A5A88', mistA: 0.26, fog: 0.4,
-    sky: ramp(['#141C3A', '#3A3A66', '#9A6A7A', '#E8A27A'], 8), rim: '#D88C70', shLen: 0.3, shA: 0.2,
-    sun: { x: 0.26, dy: 2, rings: [[56, 12, 'rgba(255,150,110,0.10)'], [36, 9, 'rgba(255,170,120,0.12)'], [22, 6, 'rgba(255,190,130,0.16)']] },
-    moon: null, stars: 18, starY: 0.55, starB: 0, mw: 0, clouds: 'dawn', haze: [0.12, 5], shimmer: 0,
-    mesaDk: ['#0A0A1E', 0.3], pose: 'situp', fire: { glow: 0.42, flame: 0, wid: 0, smoke: 'thin', sparks: false }, hp: 'dawn', breath: '#E6E8F4',
-  },
-  early: {
-    near: true, dir: -1, k: [0.74, 0.74, 0.86], a: [24, 10, 14], hm: 0.6, hzc: '#F0B890', mist: '#F0D0C8', mistA: 0.34, fog: 1,
-    sky: ramp(['#4A6A9A', '#9AA8C0', '#F0C8A0', '#F6B07A'], 8), rim: '#FFC890', shLen: 0.8, shA: 0.22,
-    sun: { x: 0.2, dy: -1, r: 6, c: '#FFF0C8', rings: [[30, 16, 'rgba(255,200,150,0.10)'], [20, 12, 'rgba(255,215,160,0.14)'], [12, 8, 'rgba(255,230,180,0.22)']] },
-    moon: null, stars: 0, mw: 0, clouds: 'early', haze: [0.3, 8], shimmer: 0,
-    mesaDk: null, pose: 'pack', fire: { glow: 0.34, flame: 0, wid: 0, smoke: 'thin', sparks: false }, hp: 'early', breath: '#F6F2EC',
-  },
-  morning: {
-    near: false, dir: -1, k: [1.0, 0.93, 0.86], a: [0, 0, 0], hm: 1, hzc: '#F2C6A2', mist: '#F6D6BE', mistA: 0.34,
-    sky: ['#6AA4D4', '#86B6DA', '#A6C8E0', '#D8D4C2', '#F1D0AA', '#F7BE92'], rim: null, shLen: 0.9, shA: 0.22,
-    sun: { x: 0.22, dy: -7, r: 6, c: '#FFF2CC', rings: [[26, 20, 'rgba(255,225,170,0.10)'], [17, 13, 'rgba(255,225,170,0.14)'], [11, 9, 'rgba(255,235,190,0.22)']] },
-    moon: null, stars: 0, mw: 0, clouds: 'morning', haze: [0.26, 9], shimmer: 0, cast: [1, 9], breath: '#F4F2EC',
-  },
-  forenoon: {
-    near: false, dir: -1, k: [1, 0.98, 0.94], a: [0, 0, 0], hm: 0.85, hzc: '#CFE4EE', mist: '#DCEBF2', mistA: 0.2,
-    sky: ramp(['#3E86C8', '#78B4E0', '#C6E2F0'], 6), rim: null, shLen: 0.45, shA: 0.2,
-    sun: { x: 0.4, yf: 0.17, r: 6, c: '#FFF8D4', rings: [[17, 17, 'rgba(255,250,210,0.10)'], [11, 11, 'rgba(255,250,210,0.16)']] },
-    moon: null, stars: 0, mw: 0, clouds: 'forenoon', haze: [0.12, 6], shimmer: 0, cast: [1, 5], breath: '#F8F8F2',
-  },
-  noon: {
-    near: false, dir: 1, k: [1, 1, 1], a: [0, 0, 0], hm: 1, hzc: '#C6E0EE', mist: '#DCEBF2', mistA: 0.16,
-    sky: ['#2E7EC4', '#4690D0', '#5FA3DB', '#7DB8E2', '#9ACDEB', '#C8E4F2'], rim: null, shLen: 0.12, shA: 0.18,
-    sun: { x: 0.74, yf: 0.1, r: 6, c: '#FFF8D4', rings: [[17, 17, 'rgba(255,250,210,0.10)'], [11, 11, 'rgba(255,250,210,0.16)']] },
-    moon: null, stars: 0, mw: 0, clouds: 'noon', haze: [0.07, 6], shimmer: 1, cast: [0, 5], breath: '#FAFAF6',
-  },
-  afternoon: {
-    near: false, dir: 1, k: [1, 0.96, 0.87], a: [8, 3, 0], hm: 0.95, hzc: '#E8D8B8', mist: '#EEDCBE', mistA: 0.24,
-    sky: ramp(['#3A7EC0', '#8AB8DA', '#E8D8B8'], 6), rim: null, shLen: 0.5, shA: 0.2,
-    sun: { x: 0.86, yf: 0.2, r: 6, c: '#FFF4CC', rings: [[19, 19, 'rgba(255,240,190,0.10)'], [12, 12, 'rgba(255,240,190,0.17)']] },
-    moon: null, stars: 0, mw: 0, clouds: 'afternoon', haze: [0.16, 8], shimmer: 2, cast: [-1, 7], breath: '#FAF8F0',
-  },
-  dusk: {
-    near: true, dir: -1, k: [0.4, 0.3, 0.38], a: [30, 14, 26], hm: 0.4, hzc: '#E8A068', mist: '#9A72A0', mistA: 0.28, fog: 0,
-    sky: ramp(['#5A4A7A', '#C07A6A', '#F0A860', '#F8D088'], 8), rim: '#F8B060', shLen: 0.6, shA: 0.25,
-    sun: { x: 0.28, dy: -14, r: 7, c: '#FFE4A0', r2: 4, c2: '#FFF4C8', rings: [[40, 22, 'rgba(255,175,90,0.10)'], [26, 16, 'rgba(255,185,100,0.14)'], [16, 11, 'rgba(255,205,120,0.22)']] },
-    moon: null, stars: 0, mw: 0, clouds: 'dusk', haze: [0.18, 6], shimmer: 0,
-    mesaDk: ['#12081A', 0.3], pose: 'crouch', fire: { glow: 0.5, flame: 4, wid: 3, smoke: 'night', sparks: true }, hp: 'dusk', breath: '#FFEAD4',
-  },
-  sunset: {
-    near: true, dir: -1, k: [0.28, 0.2, 0.3], a: [26, 10, 40], hm: 0.3, hzc: '#E49A62', mist: '#7A62A8', mistA: 0.3,
-    sky: ['#2A2250', '#463062', '#6B3A66', '#A24A62', '#CC5A48', '#E8743C', '#F09444', '#F7C066'],
-    rim: '#F4944A', shLen: 0.5, shA: 0.25,
-    sun: { x: 0.34, dy: -3, r: 8, c: '#FFDD92', r2: 5, c2: '#FFF0B8', strip: 'rgba(255,210,120,0.22)', rings: [[46, 24, 'rgba(255,170,80,0.10)'], [30, 18, 'rgba(255,180,90,0.14)'], [19, 13, 'rgba(255,200,110,0.22)']] },
-    moon: null, stars: 0, mw: 0, clouds: 'sunset', haze: [0.2, 6], shimmer: 0,
-    mesaDk: ['#12081A', 0.42], pose: 'cook', fire: { glow: 1.15 }, hp: 'evening', breath: '#FFF0DA',
-  },
-  night: {
-    near: true, dir: -1, k: [0.14, 0.16, 0.3], a: [10, 10, 30], hm: 0.7, hzc: '#5A3A5A', mist: '#40306A', mistA: 0.24, fog: 0,
-    sky: ramp(['#141A3A', '#2A2A5A', '#5A3A5A'], 7), rim: '#7A5A8A', shLen: 0.3, shA: 0.25,
-    sun: { x: 0.3, dy: 0, rings: [[60, 8, 'rgba(200,100,100,0.08)'], [38, 6, 'rgba(220,120,100,0.10)']] },
-    moon: null, stars: 9, starY: 0.5, starB: 1, mw: 0, clouds: 'night', haze: [0.14, 6], shimmer: 0,
-    mesaDk: ['#0A0818', 0.36], pose: 'eat', fire: { glow: 0.95, flame: 9, wid: 6, smoke: 'night', sparks: true }, hp: 'dim', breath: '#E8E6F4',
-  },
-  late: {
-    near: true, dir: 1, k: [0.1, 0.14, 0.26], a: [8, 12, 30], hm: 0.8, hzc: '#2A3E66', mist: '#33497A', mistA: 0.22,
-    sky: ['#060A1C', '#0A1226', '#0E1A38', '#142444', '#1C2C4E', '#2A3E66'],
-    rim: '#4C6290', shLen: 0.3, shA: 0.25,
-    sun: null, moon: { x: 0.74, yf: 0.355 }, stars: 100, starY: 1, starB: 0, mw: 1, clouds: 'late', haze: [0.13, 6], shimmer: 0,
-    mesaDk: ['#050816', 0.3], pose: 'sleep', fire: { glow: 0.8, flame: 6, wid: 4, smoke: 'night', sparks: true }, hp: 'night', breath: '#E2EAF8',
-  },
-  midnight: {
-    near: true, dir: 1, k: [0.07, 0.1, 0.2], a: [5, 8, 24], hm: 0.8, hzc: '#141E3A', mist: '#1E2C54', mistA: 0.2, fog: 0,
-    sky: ramp(['#04060F', '#0A1028', '#141E3A'], 6), rim: '#3E5280', shLen: 0.3, shA: 0.25,
-    sun: null, moon: null, stars: 190, starY: 1, starB: 0, mw: 2.4, clouds: 'none', haze: [0.1, 5], shimmer: 0,
-    mesaDk: ['#03040C', 0.3], pose: 'sleep', fire: { glow: 0.34, flame: 0, wid: 0, smoke: 'none', sparks: false }, hp: 'deep', breath: '#DCE6F8',
-  },
-};
-for (const b of Object.values(BANDS)) {
-  b.T = (c) => {
-    const v = rgb(c);
-    return hex(v[0] * b.k[0] + b.a[0], v[1] * b.k[1] + b.a[1], v[2] * b.k[2] + b.a[2]);
-  };
+
+function fillR(ctx, c, x, y, w = 1, h = 1) {
+  ctx.fillStyle = c;
+  ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
 }
 
-const M = {
-  lit: '#C9693C', shade: '#8E4A30', top: '#DDA878', talusL: '#B9774C', talusS: '#85553C',
-  strata: ['#E0A468', '#A24E34', '#E6C494', '#8A3E2C'],
-};
+function fillEllipse(ctx, cx, cy, rx, ry, c) {
+  cx = Math.round(cx);
+  cy = Math.round(cy);
+  rx = Math.round(rx);
+  ry = Math.round(ry);
+  ctx.fillStyle = c;
+  if (rx <= 0 || ry <= 0) {
+    ctx.fillRect(cx, cy, 1, 1);
+    return;
+  }
+  for (let dy = -ry; dy <= ry; dy++) {
+    const half = Math.round(rx * Math.sqrt(Math.max(0, 1 - (dy / (ry + 0.45)) ** 2)));
+    ctx.fillRect(cx - half, cy + dy, half * 2 + 1, 1);
+  }
+}
 
-// 人物の色（4つの場面で共通）
-const P = {
-  H: '#5A3E2A', h: '#3E2A1C', R: '#6E7F5A', r: '#55643F', K: '#6E5A3A', k: '#574729',
-  E: '#A8744C', C: '#8A5A3A', c: '#6A4228', P: '#4A4038', B: '#2E2620', S: '#D59A6E',
-};
-function sprite(rowsArr, x, y, outline, flip) {
-  if (flip) rowsArr = rowsArr.map((r) => [...r].reverse().join(''));
-  if (outline) {
-    const occ = (i, j) => j >= 0 && j < rowsArr.length && i >= 0 && i < rowsArr[j].length && rowsArr[j][i] !== '.' && P[rowsArr[j][i]];
-    for (let j = -1; j <= rowsArr.length; j++) {
-      for (let i = -1; i <= 40; i++) {
-        if (occ(i, j)) continue;
-        if (occ(i - 1, j) || occ(i + 1, j) || occ(i, j - 1) || occ(i, j + 1)) R(outline, x + i, y + j, 1, 1);
+function drawDitherEllipseDirect(ctx, cx, cy, rx, ry, c, density) {
+  cx = Math.round(cx);
+  cy = Math.round(cy);
+  rx = Math.round(rx);
+  ry = Math.round(ry);
+  ctx.fillStyle = c;
+  for (let dy = -ry; dy <= ry; dy++) {
+    const ny = dy / (ry + 0.5);
+    const maxDx = Math.floor(rx * Math.sqrt(Math.max(0, 1 - ny * ny)));
+    const y = cy + dy;
+    const row = (y & 3) << 2;
+    for (let dx = -maxDx; dx <= maxDx; dx++) {
+      const nx = dx / (rx + 0.5);
+      const falloff = 1 - Math.sqrt(nx * nx + ny * ny);
+      if (falloff * density > (BAYER[row | ((cx + dx) & 3)] + 0.5) / 16) {
+        ctx.fillRect(cx + dx, y, 1, 1);
       }
     }
   }
-  for (let j = 0; j < rowsArr.length; j++) {
-    const row = rowsArr[j];
-    let i = 0;
-    while (i < row.length) {
-      const ch = row[i];
-      if (ch === '.' || !P[ch]) { i++; continue; }
-      let k = i;
-      while (k < row.length && row[k] === ch) k++;
-      R(P[ch], x + i, y + j, k - i, 1);
-      i = k;
+}
+
+// プリレンダリング済みディザ楕円スタンプ（毎フレームの fillRect ループを回避）
+const stampCache = new Map();
+function drawDitherStamp(ctx, cx, cy, rx, ry, col, density) {
+  rx = Math.max(1, Math.round(rx));
+  ry = Math.max(1, Math.round(ry));
+  const qd = Math.round(clamp(density, 0, 1) * 10) / 10;
+  if (qd <= 0) return;
+  if (typeof OffscreenCanvas === 'undefined') {
+    drawDitherEllipseDirect(ctx, cx, cy, rx, ry, col, qd);
+    return;
+  }
+  const key = `${rx}|${ry}|${col}|${qd}`;
+  let oc = stampCache.get(key);
+  if (!oc) {
+    oc = new OffscreenCanvas(rx * 2 + 1, ry * 2 + 1);
+    const sctx = oc.getContext('2d');
+    drawDitherEllipseDirect(sctx, rx, ry, rx, ry, col, qd);
+    if (stampCache.size >= 160) stampCache.clear();
+    stampCache.set(key, oc);
+  }
+  ctx.drawImage(oc, Math.round(cx) - rx, Math.round(cy) - ry);
+}
+
+// 4×4 Bayer ディザ縦グラデーション
+function ditherGradY(ctx, cols, y0, y1, w) {
+  const n = cols.length;
+  const span = Math.max(1, y1 - y0);
+  for (let y = y0; y < y1; y++) {
+    const p = ((y - y0) / span) * (n - 1);
+    const i = Math.min(n - 2, Math.floor(p));
+    const f = p - i;
+    const cA = cols[i];
+    const cB = cols[i + 1];
+    ctx.fillStyle = cA;
+    ctx.fillRect(0, y, w, 1);
+    if (f > 0.05) {
+      ctx.fillStyle = cB;
+      if (f >= 0.95) {
+        ctx.fillRect(0, y, w, 1);
+      } else {
+        const row = (y & 3) << 2;
+        for (let x = 0; x < w; x++) {
+          if (f > (BAYER[row | (x & 3)] + 0.5) / 16) ctx.fillRect(x, y, 1, 1);
+        }
+      }
     }
   }
 }
 
+// ---------- SpriteBuffer（胴体と腕を統合合成してから輪郭・リムライトを付与） ----------
+function createBuf(w, h) {
+  const data = new Array(w * h).fill(null);
+  const inB = (x, y) => x >= 0 && x < w && y >= 0 && y < h;
+  const buf = {
+    w,
+    h,
+    clear() {
+      data.fill(null);
+    },
+    get(x, y) {
+      x = Math.round(x);
+      y = Math.round(y);
+      return inB(x, y) ? data[y * w + x] : null;
+    },
+    put(x, y, col) {
+      x = Math.round(x);
+      y = Math.round(y);
+      if (col && inB(x, y)) data[y * w + x] = col;
+    },
+    putIfEmpty(x, y, col) {
+      x = Math.round(x);
+      y = Math.round(y);
+      if (col && inB(x, y) && !data[y * w + x]) data[y * w + x] = col;
+    },
+    rect(x, y, rw, rh, col) {
+      for (let dy = 0; dy < rh; dy++) {
+        for (let dx = 0; dx < rw; dx++) buf.put(x + dx, y + dy, col);
+      }
+    },
+    stamp(rows, ox, oy, pal, flip = false) {
+      const rh = rows.length;
+      const rw = rows[0].length;
+      for (let j = 0; j < rh; j++) {
+        const row = rows[j];
+        for (let i = 0; i < rw; i++) {
+          const ch = row[flip ? rw - 1 - i : i];
+          if (ch === '.') continue;
+          const col = pal[ch];
+          if (col) buf.put(ox + i, oy + j, col);
+        }
+      }
+    },
+    // 整数 Bresenham 線分
+    pxLine(x0, y0, x1, y1, col) {
+      x0 = Math.round(x0);
+      y0 = Math.round(y0);
+      x1 = Math.round(x1);
+      y1 = Math.round(y1);
+      const dx = Math.abs(x1 - x0);
+      const dy = Math.abs(y1 - y0);
+      const sx = x0 < x1 ? 1 : -1;
+      const sy = y0 < y1 ? 1 : -1;
+      let err = dx - dy;
+      while (true) {
+        buf.put(x0, y0, col);
+        if (x0 === x1 && y0 === y1) break;
+        const e2 = err * 2;
+        if (e2 > -dy) { err -= dy; x0 += sx; }
+        if (e2 < dx) { err += dx; y0 += sy; }
+      }
+    },
+    // 2px厚の立体スリーブ線分（上/前を明るく、下/奥を暗く、ポンチョ境界に1pxの暗い折り目を添える）
+    armSeg(x0, y0, x1, y1, hi, base, dk, fold = null, flip = false) {
+      const dx = Math.abs(x1 - x0);
+      const dy = Math.abs(y1 - y0);
+      const steps = Math.max(dx, dy, 1);
+      const horiz = dx >= dy;
+      for (let i = 0; i <= steps; i++) {
+        const x = Math.round(lerp(x0, x1, i / steps));
+        const y = Math.round(lerp(y0, y1, i / steps));
+        if (horiz) {
+          if (fold && i > 0 && i < steps) buf.put(x, y - 1, fold);
+          buf.put(x, y, hi);
+          buf.put(x, y + 1, i === steps ? dk : base);
+        } else {
+          const front = flip ? 1 : -1;
+          if (fold && i > 0 && i < steps) buf.put(x - front, y, fold);
+          buf.put(x + front, y, hi);
+          buf.put(x, y, i === 0 ? base : dk);
+        }
+      }
+    },
+    flush(ctx, dx, dy, { outline = '#130B0D', rim = null, rimSide = -1, rimAmt = 0.5 } = {}) {
+      dx = Math.round(dx);
+      dy = Math.round(dy);
+      if (outline) {
+        ctx.fillStyle = outline;
+        for (let y = -1; y <= h; y++) {
+          for (let x = -1; x <= w; x++) {
+            if (buf.get(x, y)) continue;
+            if (buf.get(x - 1, y) || buf.get(x + 1, y) || buf.get(x, y - 1) || buf.get(x, y + 1)) {
+              ctx.fillRect(dx + x, dy + y, 1, 1);
+            }
+          }
+        }
+      }
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          let c = data[y * w + x];
+          if (!c) continue;
+          if (rim && rimAmt > 0.05) {
+            const sideOpen = !buf.get(x + rimSide, y);
+            const diagOpen = !buf.get(x, y - 1) && !buf.get(x + rimSide, y - 1);
+            if (sideOpen || diagOpen) {
+              c = mix(c, rim, sideOpen ? rimAmt : rimAmt * 0.6);
+            }
+          }
+          ctx.fillStyle = c;
+          ctx.fillRect(dx + x, dy + y, 1, 1);
+        }
+      }
+    },
+  };
+  return buf;
+}
 
-// 近景の丘の色（遠景より濃く、彩度も高い）
-const HP = {
-  evening: {
-    base: '#6E2E42', mid: '#85394A', hi: '#B8604E', rim: '#F4944A', dk: '#431F3A', ol: '#2A1030',
-    crack: '#22102A', soil: '#8E4C46', soilHi: '#AA6258', pebble: '#A66E60', g1: '#C48C46', g2: '#8E5C30',
+const charBuf = createBuf(32, 32);
+const propBuf = createBuf(20, 16);
+const sleepBuf = createBuf(36, 18);
+
+// ---------- 11時間帯パレット ----------
+const BANDS = {
+  dawn: {
+    near: true, dir: -1,
+    sky: ['#0E142E', '#1E244A', '#3E3766', '#6F4C74', '#B26E78', '#E49C7A', '#F4C496'],
+    hzc: '#E49C7A', mist: '#8D6A8A', fog: 0.45,
+    sun: { x: 0.27, dy: 3, r: 7, core: '#FFEAC0', glow: '#E88B68', glowR: 44 },
+    moon: null, stars: 26, starY: 0.52, mw: 0,
+    clouds: ['#393058', '#6B4E73', '#E8A582'],
+    mesa: ['#8D565C', '#563852', '#2E2242', '#B8746A'], rim: '#F2AE82',
+    ground: ['#5E435A', '#43314A', '#2B213A'], river: '#B98386',
+    hill: { top: '#5D3D52', lit: '#774C5C', base: '#3C2840', dk: '#24182E', ol: '#130C1C', rim: '#E89D7A', soil: '#563A4C', soilHi: '#6E4B5B', grass: ['#9E7B58', '#684F44'] },
+    outline: '#160E1C', pose: 'situp',
+    fire: { level: 0, glow: 0.42, smoke: 'thin', sparks: false },
+    rimFire: '#E8833A', birds: 0, shimmer: false, breath: '#EFEBF6',
+  },
+  early: {
+    near: true, dir: -1,
+    sky: ['#3A5D8F', '#5E82AE', '#8EA8C4', '#C9BFBE', '#ECC2A2', '#F7B47E'],
+    hzc: '#F4BC8E', mist: '#F0D0BE', fog: 0.85,
+    sun: { x: 0.22, dy: -1, r: 7, core: '#FFF3CE', glow: '#F8BA80', glowR: 38 },
+    moon: null, stars: 0, starY: 0, mw: 0,
+    clouds: ['#9B97AE', '#D4C2C2', '#FFE0BA'],
+    mesa: ['#C98160', '#965F58', '#654450', '#E4A57B'], rim: '#FFD39B',
+    ground: ['#C4947B', '#9D6E60', '#734F4C'], river: '#F2CFAF',
+    hill: { top: '#8E5854', lit: '#B3715F', base: '#623B43', dk: '#3F2533', ol: '#22131F', rim: '#FFD29B', soil: '#8A5A54', soilHi: '#A87163', grass: ['#C89B56', '#88653C'] },
+    outline: '#1F1218', pose: 'pack',
+    fire: { level: 0, glow: 0.3, smoke: 'thin', sparks: false },
+    rimFire: '#E07832', birds: 1, shimmer: false, breath: '#FAF4EC',
+  },
+  morning: {
+    near: false, dir: -1,
+    sky: ['#4E8EC8', '#6FA9D8', '#98C4E2', '#CEDAD0', '#F0D2AE', '#F6BF92'],
+    hzc: '#F2C9A4', mist: '#F4D8C0', fog: 0.35,
+    sun: { x: 0.22, dy: -9, r: 7, core: '#FFF5D2', glow: '#F8CFA0', glowR: 34 },
+    moon: null, stars: 0, starY: 0, mw: 0,
+    clouds: ['#C8BDC0', '#EAE0D8', '#FFF2E0'],
+    mesa: ['#D68252', '#AA6244', '#7B493D', '#EAB07D'], rim: '#FFE0B2',
+    ground: ['#E4BE8F', '#CE9D6D', '#B17D50', '#8F603C'], road: ['#F0D6A8', '#C9A272'],
+    cactus: ['#5F723B', '#3E4D28'], outline: '#241712',
+    cast: [1, 13], birds: 2, shimmer: false, breath: '#F8F4EE',
+  },
+  forenoon: {
+    near: false, dir: -1,
+    sky: ['#2D78C0', '#4A92D2', '#70B0E0', '#9CCCEB', '#CBE4F2'],
+    hzc: '#CFE6F2', mist: '#DCEEF6', fog: 0.15,
+    sun: { x: 0.38, yf: 0.16, r: 6, core: '#FFF9D8', glow: '#E6F2FA', glowR: 26 },
+    moon: null, stars: 0, starY: 0, mw: 0,
+    clouds: ['#9DBCD2', '#DCEAF2', '#FFFFFF'],
+    mesa: ['#D37444', '#A85738', '#753D32', '#E8AA74'], rim: null,
+    ground: ['#E2BD86', '#CC9B64', '#B07B48', '#8D5D35'], road: ['#EED6A6', '#C69E6B'],
+    cactus: ['#587033', '#394B22'], outline: '#241712',
+    cast: [1, 7], birds: 2, shimmer: false, breath: '#FFFFFF',
+  },
+  noon: {
+    near: false, dir: 1,
+    sky: ['#1F6BB8', '#3582CA', '#559CDA', '#7EB9E6', '#AED6F0', '#D4EAF7'],
+    hzc: '#D2E9F5', mist: '#E0F0F8', fog: 0.1,
+    sun: { x: 0.72, yf: 0.1, r: 6, core: '#FFFCE2', glow: '#EAF6FF', glowR: 24 },
+    moon: null, stars: 0, starY: 0, mw: 0,
+    clouds: ['#98B8CE', '#DCEBF4', '#FFFFFF'],
+    mesa: ['#D66E3C', '#AC5232', '#7A3A2D', '#ECAE74'], rim: null,
+    ground: ['#E5BE82', '#CE9A5E', '#B37942', '#905B30'], road: ['#F2DAAC', '#C89E68'],
+    cactus: ['#526C2E', '#35481E'], outline: '#241712',
+    cast: [0, 5], birds: 1, shimmer: true, breath: '#FFFFFF',
+  },
+  afternoon: {
+    near: false, dir: 1,
+    sky: ['#2F72B4', '#4F8EC6', '#7BAED4', '#B2CACE', '#E2D4B6', '#F0CFA0'],
+    hzc: '#ECD2AC', mist: '#F0DEC0', fog: 0.18,
+    sun: { x: 0.84, yf: 0.19, r: 7, core: '#FFF4CA', glow: '#F7DCAA', glowR: 30 },
+    moon: null, stars: 0, starY: 0, mw: 0,
+    clouds: ['#B2B0B4', '#E6DEC8', '#FFF8E6'],
+    mesa: ['#D8733E', '#A85234', '#723A30', '#EDAF72'], rim: '#FFE4AE',
+    ground: ['#E2B57A', '#C89056', '#AA6E3C', '#86512B'], road: ['#EED19D', '#C2945E'],
+    cactus: ['#5C6D32', '#3B4820'], outline: '#241712',
+    cast: [-1, 10], birds: 2, shimmer: true, breath: '#FFF9F0',
+  },
+  dusk: {
+    near: true, dir: -1,
+    sky: ['#3B3566', '#6A4772', '#A85E6B', '#DC815A', '#F2AD66', '#FAD58E'],
+    hzc: '#F4B66E', mist: '#BA7E86', fog: 0.25,
+    sun: { x: 0.28, dy: -12, r: 8, core: '#FFF2C0', glow: '#F6A458', glowR: 46 },
+    moon: null, stars: 0, starY: 0, mw: 0,
+    clouds: ['#563F6B', '#985E70', '#F8BC74'],
+    mesa: ['#9A4D4E', '#67364A', '#3B203B', '#C8725A'], rim: '#FFC070',
+    ground: ['#8C5258', '#683C4C', '#46283D'], river: '#F0AE74',
+    hill: { top: '#6D3546', lit: '#964C4F', base: '#482236', dk: '#2B1426', ol: '#160916', rim: '#FFB868', soil: '#6A3844', soilHi: '#8A4E4E', grass: ['#C88E4A', '#825532'] },
+    outline: '#160A12', pose: 'crouch',
+    fire: { level: 1, glow: 0.65, smoke: 'camp', sparks: true },
+    rimFire: '#FFA042', birds: 2, shimmer: false, breath: '#FFECD8',
+  },
+  sunset: {
+    near: true, dir: -1,
+    sky: ['#1F1B44', '#3D275B', '#6A3362', '#A4435C', '#D65C44', '#EE8440', '#F9BF66'],
+    hzc: '#F29A4E', mist: '#925B7E', fog: 0.28,
+    sun: { x: 0.33, dy: -2, r: 9, core: '#FFF1B8', glow: '#F27C3E', glowR: 52 },
+    moon: null, stars: 4, starY: 0.26, mw: 0,
+    clouds: ['#3D2856', '#7C3E62', '#F89F58'],
+    mesa: ['#7E3A48', '#522742', '#2E1632', '#B2564E'], rim: '#FFA252',
+    ground: ['#6D3C4E', '#4F2B42', '#331B32'], river: '#F49E5A',
+    hill: { top: '#59273D', lit: '#813A46', base: '#3A1A30', dk: '#220E21', ol: '#110612', rim: '#F8964A', soil: '#582B3C', soilHi: '#753D46', grass: ['#B87C40', '#74482C'] },
+    outline: '#140810', pose: 'cook',
+    fire: { level: 3, glow: 1.15, smoke: 'cook', sparks: true },
+    rimFire: '#FFB24A', birds: 1, shimmer: false, breath: '#FFF0DC',
   },
   night: {
-    base: '#25335A', mid: '#2F4170', hi: '#4E6698', rim: '#92AADC', dk: '#172240', ol: '#0A1230',
-    crack: '#080E26', soil: '#34436E', soilHi: '#475A8C', pebble: '#5C6E9C', g1: '#8E8F6C', g2: '#5C5C48',
+    near: true, dir: -1,
+    sky: ['#0E1430', '#181E44', '#282858', '#423262', '#643E62'],
+    hzc: '#643E62', mist: '#483562', fog: 0.2,
+    sun: { x: 0.3, dy: 6, r: 0, core: '#000000', glow: '#A85862', glowR: 42 },
+    moon: null, stars: 34, starY: 0.65, mw: 0.35,
+    clouds: ['#181D3E', '#2D2A54', '#764B6C'],
+    mesa: ['#3E2F54', '#2A2142', '#18142E', '#573D5E'], rim: '#8C628A',
+    ground: ['#32284A', '#241D3A', '#171329'], river: '#604568',
+    hill: { top: '#2E2648', lit: '#43355C', base: '#1E1A36', dk: '#121024', ol: '#090714', rim: '#8E6A96', soil: '#2F2746', soilHi: '#3F3459', grass: ['#786C58', '#4C453E'] },
+    outline: '#0D0916', pose: 'eat',
+    fire: { level: 2, glow: 1.0, smoke: 'camp', sparks: true },
+    rimFire: '#FFA640', birds: 0, shimmer: false, breath: '#EAE8F6',
+  },
+  late: {
+    near: true, dir: 1,
+    sky: ['#050918', '#0A1229', '#101C3B', '#17284E', '#243B68'],
+    hzc: '#263E6B', mist: '#2C4474', fog: 0.18,
+    sun: null, moon: { x: 0.74, yf: 0.28, r: 7 },
+    stars: 98, starY: 0.96, mw: 0.95,
+    clouds: ['#0D162E', '#182648', '#3B5282'],
+    mesa: ['#25365C', '#192646', '#0F1830', '#384F7D'], rim: '#5E7AA8',
+    ground: ['#1D2C4F', '#14203C', '#0C1428'], river: '#5B76A8',
+    hill: { top: '#1E2C50', lit: '#2F4370', base: '#141E3A', dk: '#0C1328', ol: '#060916', rim: '#8BA8D8', soil: '#202E52', soilHi: '#2C3F6B', grass: ['#727B64', '#485046'] },
+    outline: '#080B18', pose: 'sleep',
+    fire: { level: 1, glow: 0.85, smoke: 'camp', sparks: true },
+    rimFire: '#F59338', birds: 0, shimmer: false, breath: '#E4ECF8',
+  },
+  midnight: {
+    near: true, dir: 1,
+    sky: ['#02040B', '#050918', '#09102A', '#0F193E', '#172654'],
+    hzc: '#192958', mist: '#1D2F5E', fog: 0.14,
+    sun: null, moon: null,
+    stars: 195, starY: 0.98, mw: 1.9,
+    clouds: null,
+    mesa: ['#192544', '#101933', '#090F22', '#283A64'], rim: '#486090',
+    ground: ['#131D38', '#0C1429', '#070C1B'], river: '#3A4F7D',
+    hill: { top: '#131D36', lit: '#1F2E52', base: '#0C1326', dk: '#070B18', ol: '#03050C', rim: '#5E78A8', soil: '#15203A', soilHi: '#1E2C4E', grass: ['#545E52', '#343B38'] },
+    outline: '#060812', pose: 'sleep',
+    fire: { level: 0, glow: 0.38, smoke: 'thin', sparks: false },
+    rimFire: '#D96D2B', birds: 0, shimmer: false, breath: '#DCE6F8',
   },
 };
 
-const palMix = (a, b, t) => Object.fromEntries(Object.keys(a).map((k) => [k, mix(a[k], typeof b === 'string' ? b : b[k], t)]));
-HP.early = {
-  base: '#7A4A52', mid: '#9A5E5A', hi: '#D08A68', rim: '#FFC890', dk: '#52303E', ol: '#34182E',
-  crack: '#2A1428', soil: '#A0625A', soilHi: '#BC7A68', pebble: '#BC8070', g1: '#D0A050', g2: '#9A6C3A',
+// 共通の人物・装備カラーパレット（ポンチョの緑と袖の茶色を明確に分離）
+const CP = {
+  H: '#6F4B32', // 帽子ハイライト
+  h: '#4A2F1F', // 帽子ベース・影
+  b: '#2A1A12', // 帽子バンド・濃い影
+  S: '#E2A578', // 肌ハイライト
+  s: '#B87B54', // 肌影
+  Q: '#C94A34', // 赤バンダナ明
+  q: '#8F2E20', // 赤バンダナ暗
+  T: '#8FA36E', // オリーブポンチョ明
+  R: '#697D54', // オリーブポンチョ基本
+  r: '#4A5A3B', // オリーブポンチョ暗
+  y: '#CBA76C', // ポンチョ裾の織り縞
+  A: '#BF8558', // 袖ハイライト（茶フランネル）
+  C: '#9B643E', // 袖ベース
+  c: '#6B4127', // 袖影・肘の折り目
+  f: '#2A1A12', // 腕とポンチョを分ける1px折り目
+  a: '#7A4D30', // 奥の腕（明）
+  d: '#54331E', // 奥の腕（暗）
+  L: '#5B6B8C', // パンツ膝ハイライト
+  N: '#424F6B', // パンツ基本
+  n: '#2C354A', // パンツ影
+  v: '#5A4333', // ブーツハイライト
+  B: '#34271F', // ブーツ基本
+  K: '#8D7047', // バックパック基本
+  k: '#5E492D', // バックパック影
+  g: '#CCB074', // バックル・革紐
+  M: '#CDD4DC', // マグ・器（明）
+  m: '#7C8590', // マグ・器（中）
+  e: '#48505A', // マグ・器（暗）
+  u: '#DC7228', // 温かい飲み物・シチュー
+  W: '#946A40', // 棒・枝（明）
+  w: '#5E3E22', // 棒・枝（暗）
 };
-HP.dawn = { ...palMix(HP.night, HP.evening, 0.3), rim: '#D8906E' };
-HP.dusk = { ...palMix(HP.evening, HP.early, 0.22), rim: '#F8B060' };
-HP.dim = { ...palMix(HP.night, HP.evening, 0.25), rim: '#8A6A9A' };
-HP.deep = { ...palMix(HP.night, '#04060F', 0.4), rim: '#5A6E9A' };
 
-// ---------- 画面の寸法 ----------
-function pchip(xs, ys) {
-  const n = xs.length;
-  const d = [];
-  const m = new Array(n);
-  for (let i = 0; i < n - 1; i++) d[i] = (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]);
-  m[0] = d[0];
-  m[n - 1] = d[n - 2];
-  for (let i = 1; i < n - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
-  for (let i = 0; i < n - 1; i++) {
-    if (d[i] === 0) { m[i] = m[i + 1] = 0; continue; }
-    const a = m[i] / d[i];
-    const b = m[i + 1] / d[i];
-    const s = a * a + b * b;
-    if (s > 9) { const t = 3 / Math.sqrt(s); m[i] = t * a * d[i]; m[i + 1] = t * b * d[i]; }
-  }
-  return (x) => {
-    if (x <= xs[0]) return ys[0] + m[0] * (x - xs[0]);
-    if (x >= xs[n - 1]) return ys[n - 1];
+// ---------- ジオメトリ ----------
+function ridgeLine(w, h) {
+  const pts = [
+    [0.18, 1.03], [0.30, 0.98], [0.38, 0.91], [0.45, 0.82],
+    [0.50, 0.76], [0.57, 0.74], [0.69, 0.73], [0.80, 0.71], [0.89, 0.67], [1.0, 0.65],
+  ];
+  const arr = new Int16Array(w);
+  for (let x = 0; x < w; x++) {
+    const fx = x / w;
     let i = 0;
-    while (x > xs[i + 1]) i++;
-    const hh = xs[i + 1] - xs[i];
-    const t = (x - xs[i]) / hh;
-    const t2 = t * t, t3 = t2 * t;
-    return (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * hh * m[i] + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * hh * m[i + 1];
-  };
-}
-function vn2(x, y, s) {
-  const xi = Math.floor(x), yi = Math.floor(y);
-  const fx = x - xi, fy = y - yi;
-  const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
-  const a = hs(xi * 7 + s, yi), b = hs(xi * 7 + 7 + s, yi), c = hs(xi * 7 + s, yi + 1), d = hs(xi * 7 + 7 + s, yi + 1);
-  return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
-}
-// 丘の稜線（列ごとの y）。左下 (35%,95%) から右上 (100%,66%) へなだらかに盛り上がる。
-function ridgeArr(w, h) {
-  const K = [[0.2, 1.03], [0.3, 0.985], [0.36, 0.945], [0.44, 0.86], [0.52, 0.78], [0.6, 0.735], [0.7, 0.7], [0.82, 0.676], [1.0, 0.66]];
-  const f = pchip(K.map((k) => k[0] * w), K.map((k) => k[1] * h));
-  const arr = [];
-  for (let x = 0; x < w; x++) arr.push(Math.round(f(x) + (vnoise(x / 10, 31) - 0.5) * 3 + (vnoise(x / 3, 32) - 0.5) * 1.2));
+    while (i < pts.length - 2 && fx > pts[i + 1][0]) i++;
+    const [x0, y0] = pts[i];
+    const [x1, y1] = pts[i + 1];
+    const t = clamp((fx - x0) / (x1 - x0), 0, 1);
+    const s = t * t * (3 - 2 * t);
+    const jag = Math.round((vnoise(x / 8, 21) - 0.5) * 3) + (vnoise(x / 3, 22) > 0.72 ? -1 : 0);
+    arr[x] = Math.round(lerp(y0, y1, s) * h) + jag;
+  }
   return arr;
 }
 
-function geom(band, w, h) {
+function makeGeom(band, w, h) {
   const B = BANDS[band];
-  const hz = Math.round(h * 0.4);
-  const Z = { band, B, w, h, hz, u: hz / 165, near: B.near };
-  Z.H = (c, t) => mix(B.T(c), B.hzc, clampN(t * B.hm, 0, 1));
+  const hz = Math.round(h * 0.41);
+  const Z = { band, B, w, h, hz, u: hz / 160, near: B.near };
   Z.roadX = (y) => {
-    const t = clampN((y - hz) / (h - hz), 0, 1);
-    return w * (0.64 - 0.34 * t) + Math.sin(t * 6.5 + 0.4) * w * 0.07 * Math.min(1, t * 1.3);
+    const t = clamp((y - hz) / (h - hz), 0, 1);
+    return w * (0.60 - 0.24 * t) + Math.sin(t * 5.8 + 0.5) * w * 0.08 * Math.min(1, t * 1.4);
   };
-  Z.roadHalf = (y) => 0.4 + 11 * Math.pow(clampN((y - hz) / (h - hz), 0, 1), 1.3);
-  Z.groundAt = (y) => {
-    const uu = clampN((y - hz) / (h - hz), 0, 1);
-    return mix(mix(B.T('#D6AC78'), B.T('#AA7644'), Math.min(1, uu * 1.3)), B.hzc, 0.55 * B.hm * Math.pow(1 - uu, 1.8));
+  Z.roadHalf = (y) => 0.6 + 11.5 * Math.pow(clamp((y - hz) / (h - hz), 0, 1), 1.35);
+  Z.riverX = (y) => {
+    const t = clamp((y - hz) / (h - hz), 0, 1);
+    return w * (0.48 - 0.40 * Math.pow(t, 1.1)) + Math.sin(t * 9.2 + 0.7) * w * 0.055 * Math.min(1, t * 2);
   };
-  Z.sunX = Math.round(w * (B.sun ? B.sun.x : 0.5));
   if (Z.near) {
-    Z.ry = ridgeArr(w, h);
-    Z.pal = HP[B.hp];
+    Z.ry = ridgeLine(w, h);
     Z.fx = Math.round(w * 0.56);
-    Z.fy = Math.round(h * 0.785);
+    Z.fy = Math.round(h * 0.79);
   }
   return Z;
 }
 
-// ---------- 空（動かない部分） ----------
-function disc(cx, cy, r, c) {
-  ellipseRows(cx, cy, r, r, c);
-}
-function paintSky(Z) {
-  const { w, h, hz, B } = Z;
-  gradRows(B.sky, 0, hz + 8, w);
-  const S = B.sun;
-  if (S) {
-    const sx = Z.sunX;
-    const sy = S.yf != null ? Math.round(h * S.yf) : hz + S.dy;
-    for (const [rx, ry, c] of S.rings) ellipseRows(sx, sy, rx, ry, c);
-    if (S.r) disc(sx, sy, S.r, S.c);
-    if (S.r2) disc(sx, sy, S.r2, S.c2);
-    if (S.strip) R(S.strip, 0, hz - 3, w, 3);
-  }
-  if (B.mw) {
-    // 天の川（mw が大きいほど幅広く、濃く、はっきり）
-    const hw = Math.round(22 * (B.mw > 1 ? 1.5 : 1));
-    for (let y = 0; y < hz - 2; y++) {
-      const cx = w * (0.1 + 0.6 * (y / hz)) + Math.sin(y / 9) * 5;
-      for (let x = Math.round(cx - hw); x < cx + hw; x++) {
-        const d = Math.abs(x - cx) / hw;
-        const pr = (1 - d) * 0.5 * B.mw;
-        if (hs(x, y + 500) < pr) R(`rgba(150,170,225,${((d < 0.45 ? 0.1 : 0.05) * Math.min(B.mw, 2.2)).toFixed(3)})`, x, y, 1, 1);
-      }
-    }
-  }
-  if (B.stars) {
-    // 星（3段階の明るさ）
-    for (const s of stars(Z)) {
-      R(['#5A6A90', '#A8B8D8', '#F0F4FF'][s.b], s.x, s.y, 1, 1);
-      if (s.b === 2 && s.i % 3 === 0) {
-        R('#7A8AB0', s.x - 1, s.y, 1, 1);
-        R('#7A8AB0', s.x + 1, s.y, 1, 1);
-        R('#7A8AB0', s.x, s.y - 1, 1, 1);
-        R('#7A8AB0', s.x, s.y + 1, 1, 1);
-      }
-    }
-  }
-  if (B.moon) {
-    const mx = Math.round(w * B.moon.x);
-    const my = Math.round(h * B.moon.yf);
-    ellipseRows(mx, my, 18, 18, 'rgba(190,210,255,0.08)');
-    ellipseRows(mx, my, 11, 11, 'rgba(200,220,255,0.12)');
-    disc(mx, my, 6, '#E8ECD8');
-    R('#C8CCB8', mx - 2, my - 2, 2, 2);
-    R('#C8CCB8', mx + 1, my + 1, 2, 2);
-    R('#D4D8C4', mx - 3, my + 2, 1, 1);
-  }
-}
-function stars(Z) {
-  if (Z.stars) return Z.stars;
+function getStars(Z) {
+  if (Z._stars) return Z._stars;
   const B = Z.B;
-  const rnd = mulberry32(4242);
+  const rnd = mulberry32(7331);
   const out = [];
   const mx = B.moon ? Math.round(Z.w * B.moon.x) : -99;
   const my = B.moon ? Math.round(Z.h * B.moon.yf) : -99;
-  const ymax = Math.round((Z.hz - 6) * (B.starY || 1));
+  const ymax = Math.round((Z.hz - 5) * (B.starY || 1));
   for (let i = 0; i < B.stars; i++) {
     const x = Math.floor(rnd() * Z.w);
     const y = Math.floor(rnd() * ymax);
     if (Math.abs(x - mx) < 12 && Math.abs(y - my) < 12) continue;
     const r = rnd();
-    out.push({ x, y, b: Math.max(B.starB || 0, r < 0.55 ? 0 : r < 0.88 ? 1 : 2), i });
+    const b = r < 0.55 ? 0 : r < 0.87 ? 1 : 2;
+    const tint = r > 0.94 ? '#FFE4B8' : r > 0.87 ? '#C8E2FF' : '#EEF4FF';
+    out.push({ x, y, b, tint, i });
   }
-  Z.stars = out;
+  Z._stars = out;
   return out;
 }
 
-// ---------- 地形（動かない部分） ----------
-function mist(Z, y, hgt, a) {
-  const { w, B } = Z;
-  for (let r = 0; r < hgt; r++) {
-    const f = (r + 1) / hgt;
-    R(rgba(B.mist, a * B.mistA * f * 1.6), 0, y - hgt + r + 1, w, 1);
+// ---------- 静的レイヤー：空 ----------
+function paintSky(ctx, Z) {
+  const { w, h, hz, B } = Z;
+  ditherGradY(ctx, B.sky, 0, hz + 4, w);
+
+  // 天の川（midnight は月なしで濃い斜めの帯）
+  if (B.mw > 0) {
+    const hw = Math.round(20 + B.mw * 11);
+    const c1 = '#263B70';
+    const c2 = '#4F6BA8';
+    const c3 = '#9CB6EA';
+    const c4 = '#DCE8FF';
+    for (let y = 0; y < hz - 3; y++) {
+      const cx = w * (0.12 + 0.60 * (y / hz)) + Math.sin(y / 11) * 6;
+      for (let x = Math.max(0, Math.round(cx - hw)); x < Math.min(w, Math.round(cx + hw)); x++) {
+        const d = Math.abs(x - cx) / hw;
+        const n = vn2(x / 7, y / 7, 13) * 0.65 + vn2(x / 3, y / 3, 29) * 0.35;
+        const v = (1 - d * d) * n * B.mw;
+        if (v > 1.02 && bayer(x, y) < 0.45) fillR(ctx, c4, x, y);
+        else if (v > 0.72 && bayer(x, y) < 0.55) fillR(ctx, c3, x, y);
+        else if (v > 0.44 && bayer(x, y) < 0.6) fillR(ctx, c2, x, y);
+        else if (v > 0.24 && bayer(x, y) < 0.55) fillR(ctx, c1, x, y);
+      }
+    }
   }
-}
-function ridge(Z, amp, t, seed, base) {
-  const { w } = Z;
-  const c = Z.H('#7A4E46', t);
-  const c2 = Z.H('#B4705A', t);
-  for (let x = 0; x < w; x++) {
-    const n = vnoise(x / 11 + seed, seed) * 0.7 + vnoise(x / 4 + seed, seed + 1) * 0.3;
-    const y = Math.round(base - amp * (0.2 + 0.8 * n));
-    R(c, x, y, 1, base - y + 2);
-    if (hs(x, seed) < 0.3) R(c2, x, y, 1, 1);
+
+  // 星
+  if (B.stars > 0) {
+    for (const s of getStars(Z)) {
+      const col = s.b === 0 ? '#5C6F98' : s.b === 1 ? '#9FB4DA' : s.tint;
+      fillR(ctx, col, s.x, s.y);
+      if (s.b === 2 && s.i % 4 === 0) {
+        const dim = '#6C82AE';
+        fillR(ctx, dim, s.x - 1, s.y);
+        fillR(ctx, dim, s.x + 1, s.y);
+        fillR(ctx, dim, s.x, s.y - 1);
+        fillR(ctx, dim, s.x, s.y + 1);
+      }
+    }
+  }
+
+  // 太陽
+  if (B.sun) {
+    const sx = Math.round(w * B.sun.x);
+    const sy = B.sun.yf != null ? Math.round(h * B.sun.yf) : hz + B.sun.dy;
+    drawDitherEllipseDirect(ctx, sx, sy, B.sun.glowR, Math.round(B.sun.glowR * 0.62), B.sun.glow, 0.58);
+    if (B.sun.r > 0) {
+      fillEllipse(ctx, sx, sy, B.sun.r + 1, B.sun.r + 1, B.sun.glow);
+      fillEllipse(ctx, sx, sy, B.sun.r, B.sun.r, B.sun.core);
+    }
+  }
+
+  // 月（late の満月）
+  if (B.moon) {
+    const mx = Math.round(w * B.moon.x);
+    const my = Math.round(h * B.moon.yf);
+    const r = B.moon.r;
+    drawDitherEllipseDirect(ctx, mx, my, r * 3.4, r * 3.4, '#5E7BB2', 0.42);
+    fillEllipse(ctx, mx, my, r, r, '#EDF1E0');
+    fillR(ctx, '#CDD3BE', mx - 2, my - 2, 2, 2);
+    fillR(ctx, '#C4CAB4', mx + 1, my + 1, 3, 2);
+    fillR(ctx, '#D8DEC9', mx - 3, my + 2, 2, 1);
+    fillR(ctx, '#C4CAB4', mx + 2, my - 3, 1, 1);
   }
 }
 
-// メサ。[x0,x1) は崖の幅、base は裾の y、hgt は高さ。
-// 頂は平らだが少しでこぼこ、崖は列ごとに高さが揺れ、縦の溝と途切れる地層があり、
-// 下は裾の広がる崩れた斜面（テイラス）で地面になじむ。
-function mesa(Z, x0, x1, base, hgt, t, seed, d) {
+// ---------- 静的レイヤー：地形 ----------
+function paintDitherMist(ctx, w, yBottom, hgt, col, strength) {
+  for (let i = 0; i < hgt; i++) {
+    const y = yBottom - i;
+    const d = (1 - i / hgt) * (1 - i / hgt) * strength;
+    if (d <= 0.02) continue;
+    ctx.fillStyle = col;
+    const row = (y & 3) << 2;
+    for (let x = 0; x < w; x++) {
+      if (d > (BAYER[row | (x & 3)] + 0.5) / 16) ctx.fillRect(x, y, 1, 1);
+    }
+  }
+}
+
+function paintFarRidge(ctx, Z, amp, haze, seed, base) {
+  const { w, B } = Z;
+  const col = mix(B.mesa[1], B.hzc, haze);
+  const topC = mix(B.rim || B.mesa[3], B.hzc, haze * 0.75);
+  for (let x = 0; x < w; x++) {
+    const n = vnoise(x / 16 + seed, seed) * 0.75 + vnoise(x / 6 + seed, seed + 2) * 0.25;
+    const y = Math.round(base - amp * (0.2 + 0.8 * n));
+    fillR(ctx, col, x, y, 1, base - y + 2);
+    if (n > 0.58) fillR(ctx, topC, x, y, 1, 1);
+  }
+}
+
+function paintMesa(ctx, Z, x0, x1, base, hgt, haze, seed) {
   const { B } = Z;
   hgt = Math.round(hgt);
   const n = x1 - x0;
-  if (hgt < 3 || n < 4) return;
-  const dkc = B.mesaDk ? B.mesaDk[0] : null;
-  const mk = dkc ? B.mesaDk[1] * (1 - t) : 0;
-  const H = (c) => (dkc ? mix(Z.H(c, t), dkc, mk) : Z.H(c, t));
+  if (hgt < 3 || n < 5) return;
+  const cLit = mix(B.mesa[0], B.hzc, haze);
+  const cMid = mix(B.mesa[1], B.hzc, haze);
+  const cShd = mix(B.mesa[2], B.hzc, haze);
+  const cTop = mix(B.mesa[3], B.hzc, haze * 0.85);
+  const cRim = B.rim ? mix(B.rim, B.hzc, haze * 0.6) : null;
   const top = base - hgt;
-  const tw = Math.max(2, Math.round(hgt * 0.55));
-  const tf = Z.near ? clampN(Math.round(hgt * 0.14), 1, 4) : hgt > 14 ? 2 : 1;
-  const Lc = H(M.lit), Mc = H(mix(M.lit, M.shade, 0.5)), Sc = H(M.shade);
-  const Tc = H(M.top), TL = H(M.talusL), TS = H(M.talusS);
-  const ST = M.strata.map(H);
-  const gC = Z.groundAt(base);
-  const rimC = B.rim ? mix(B.rim, B.hzc, t * 0.5) : null;
+  const cliffH = Math.max(2, Math.round(hgt * 0.62));
   const dir = B.dir;
-  const rough = hgt > 12 ? 1 : 0.6;
-  const notch = Math.floor(hs(seed, 3) * (n - 8)) + 3;
-  const nl = 2 + Math.floor(hs(seed, 4) * 4);
-  // 列ごとの頂と崖の下端
-  const ty = [], cb = [];
-  const ch = Math.max(3, Math.round(hgt * 0.7));
+  const tw = Math.max(3, Math.round(hgt * 0.68));
+  const stepX = Math.floor(n * (0.28 + hs(seed, 1) * 0.44));
+  const stepD = hgt > 12 ? Math.floor(hs(seed, 2) * 4) + 1 : 0;
+
+  const facets = Math.max(2, Math.min(5, Math.floor(n / 8)));
+  const topY = new Int16Array(n);
+  const botY = new Int16Array(n);
   for (let i = 0; i < n; i++) {
-    const e = Math.min(i, n - 1 - i);
-    const sh = e === 0 ? (hgt > 10 ? 2 : 1) : e === 1 && hgt > 10 ? 1 : 0;
-    let y = top + sh + Math.round((vnoise(i / 5 + seed * 3, seed) * 2.4 + (hs(i, seed) < 0.15 ? 1 : 0)) * rough) - 1;
-    if (i >= notch && i < notch + nl && hgt > 8) y += 2;
-    ty.push(y);
-    const cn = vnoise(i / 3.5 + seed, seed + 7);
-    cb.push(clampN(top + Math.round(ch * (0.74 + 0.5 * cn)), y + 2, base - 2));
+    const edge = Math.min(i, n - 1 - i);
+    const bevel = edge === 0 ? 2 : edge === 1 && hgt > 10 ? 1 : 0;
+    const shelf = i > stepX ? stepD : 0;
+    topY[i] = top + bevel + shelf + (vnoise(i / 6 + seed, seed) > 0.78 ? 1 : 0);
+    botY[i] = Math.min(base - 2, topY[i] + cliffH + Math.round((vnoise(i / 5 + seed, seed + 5) - 0.5) * 4));
   }
-  const bands = hgt > 20 ? 4 : hgt > 12 ? 3 : 2;
-  const litOf = (i) => (dir < 0 ? 1 - i / (n - 1) : i / (n - 1));
+
   for (let i = 0; i < n; i++) {
     const x = x0 + i;
-    const lit = litOf(i);
-    const face = lit > 0.66 ? Lc : lit > 0.33 ? Mc : Sc;
-    const y0 = ty[i], y1 = cb[i];
-    R(face, x, y0, 1, y1 - y0);
-    // 端の縁
-    if (i === 0 || i === n - 1) R(lit > 0.5 ? mix(face, '#ffffff', 0.12) : mix(face, '#000000', 0.25), x, y0 + 1, 1, y1 - y0 - 1);
-    // 地層（崖の面にだけ、ところどころ途切れる）
-    if (d > 0.25) {
-      for (let k = 0; k < bands; k++) {
-        if (hs((i >> 2) + k * 17, seed) < 0.3) continue;
-        const yy = y0 + 2 + Math.round(((y1 - y0 - 3) * (k + 0.7)) / (bands + 0.3)) + Math.round(vnoise(i / 7, seed + k) * 1.6);
-        if (yy >= y1 - 1) continue;
-        const c = mix(face, ST[(k + seed) % 4], 0.55);
-        R(k % 2 ? mix(c, '#000000', 0.18) : c, x, yy, 1, d > 0.6 && k % 2 === 0 ? 2 : 1);
-      }
+    const fi = Math.floor((i / n) * facets);
+    const fNorm = dir < 0 ? 1 - fi / Math.max(1, facets - 1) : fi / Math.max(1, facets - 1);
+    const l = fNorm + (hs(fi, seed + 9) - 0.5) * 0.25;
+    const face = l > 0.62 ? cLit : l > 0.3 ? cMid : cShd;
+    const y0 = topY[i];
+    const y1 = botY[i];
+    fillR(ctx, face, x, y0, 1, y1 - y0);
+
+    // 水平の地層ライン
+    if (hgt >= 10 && haze < 0.72) {
+      const s1 = y0 + Math.round((y1 - y0) * 0.36);
+      const s2 = y0 + Math.round((y1 - y0) * 0.68);
+      if (s1 < y1 - 1) fillR(ctx, l > 0.45 ? cTop : cMid, x, s1, 1, 1);
+      if (s2 < y1 - 1) fillR(ctx, cShd, x, s2, 1, 1);
     }
-    // 縦の溝
-    if (d > 0.45 && i > 0 && i < n - 1 && hs(x, seed + 99) < 0.1) {
-      const len = Math.round((y1 - y0) * (0.35 + 0.6 * hs(x, seed + 5)));
-      R(mix(face, '#000000', 0.2), x, y0 + tf + 1, 1, len);
-      if (lit > 0.5 && d > 0.6) R(mix(face, '#ffffff', 0.1), x + 1, y0 + 2, 1, Math.max(1, len - 2));
+
+    // 崖の面の縦クラック
+    if (i > 1 && i < n - 1 && fi !== Math.floor(((i - 1) / n) * facets) && haze < 0.65) {
+      fillR(ctx, cShd, x, y0 + 2, 1, Math.max(1, y1 - y0 - 3));
     }
-    // 崖下のテイラス
-    const tc = lit > 0.5 ? TL : TS;
-    R(tc, x, y1, 1, base - y1);
-    if (d > 0.3) for (let y = y1; y < base; y++) if (hs(x, y + seed) < 0.25) R(lit > 0.5 ? TS : TL, x, y, 1, 1);
-    if (hs(x, seed + 55) < 0.1) R(mix(tc, '#000000', 0.2), x, y1 + 1, 1, Math.max(1, (base - y1) >> 1));
-    R(mix(tc, gC, 0.5), x, base - 1, 1, 1);
-    // 頂
-    R(Tc, x, y0, 1, tf);
-    if (tf > 2) R(mix(Tc, face, 0.4), x, y0 + tf - 1, 1, 1);
-    if (rimC) R(rimC, x, y0, 1, 1);
+
+    // 裾野（テイラス）
+    const tal = l > 0.45 ? cMid : cShd;
+    fillR(ctx, tal, x, y1, 1, base - y1);
+    if (haze < 0.55 && ((i + y1) & 3) === 0) {
+      fillR(ctx, l > 0.45 ? cLit : cMid, x, y1 + 1, 1, Math.max(1, (base - y1) >> 1));
+    }
+
+    // 天面
+    fillR(ctx, cTop, x, y0, 1, hgt > 16 ? 2 : 1);
+    if (cRim) fillR(ctx, cRim, x, y0, 1, 1);
   }
-  // 裾の斜面（崖の左右に広がる）
-  for (let k = 1; k <= tw; k++) {
-    for (const side of [-1, 1]) {
+
+  for (const side of [-1, 1]) {
+    const litS = (side < 0) === (dir < 0);
+    const tal = litS ? cMid : cShd;
+    const hi = litS ? cLit : cMid;
+    const eb = side < 0 ? botY[0] : botY[n - 1];
+    for (let k = 1; k <= tw; k++) {
       const x = side < 0 ? x0 - k : x1 - 1 + k;
-      const eb = side < 0 ? cb[0] : cb[n - 1];
-      let y = base - Math.round((base - eb) * Math.pow(1 - (k - 1) / tw, 1.8));
-      if (hs(x, seed + 3) < 0.3) y -= 1;
-      y = Math.min(y, base - 1);
-      const litS = (side < 0) === (dir < 0);
-      const tc = litS ? TL : TS;
-      R(tc, x, y, 1, base - y);
-      if (d > 0.3) for (let yy = y; yy < base; yy++) if (hs(x, yy + seed) < 0.25) R(litS ? TS : TL, x, yy, 1, 1);
-      R(mix(tc, gC, 0.5), x, base - 1, 1, 1);
-      if (rimC && litS) R(rimC, x, y, 1, 1);
+      const p = 1 - (k - 1) / tw;
+      const y = Math.min(base - 1, base - Math.round((base - eb) * p * p));
+      fillR(ctx, tal, x, y, 1, base - y);
+      if (litS) fillR(ctx, cRim && k < tw * 0.6 ? cRim : hi, x, y, 1, 1);
     }
   }
-  // 地面に落ちる影
-  const ext = Math.round(hgt * B.shLen);
-  const sx0 = dir < 0 ? x0 : x0 - ext;
-  const sa = B.shA * (1 - Math.min(0.8, t));
-  R(`rgba(24,12,10,${sa})`, sx0, base, n + ext, 1);
-  if (ext > 5) R(`rgba(24,12,10,${sa * 0.8})`, sx0 + 2, base + 1, n + ext - 3, 1);
 }
 
-// 遠景のメサの列。行は [裾の y のずれ, 霞, 描き込み, [[中心, 幅, 高さ], ...]]
-function mesaRows(Z, rows) {
-  const { w, hz, u } = Z;
-  rows.forEach(([off, t, d, list, seed, mistA]) => {
+function paintCactus(ctx, Z, x, y, scale) {
+  const [lit, dk] = Z.B.cactus;
+  const h = Math.max(5, Math.round(13 * scale));
+  const w = scale > 0.85 ? 2 : 1;
+  const [cd] = Z.B.cast;
+  const shL = Math.max(2, Math.round(h * 0.45));
+  fillR(ctx, mix(Z.B.ground[2], '#180E10', 0.35), cd < 0 ? x - shL : x, y, shL + w, 1);
+  fillR(ctx, dk, x, y - h, w, h);
+  fillR(ctx, lit, x + (Z.B.dir < 0 ? 0 : w - 1), y - h, 1, h - 1);
+  if (h >= 8) {
+    const ly = y - Math.round(h * 0.62);
+    const ry = y - Math.round(h * 0.48);
+    const aw = Math.max(2, Math.round(3 * scale));
+    const ah = Math.max(3, Math.round(4 * scale));
+    fillR(ctx, dk, x - aw, ly, aw, 1);
+    fillR(ctx, lit, x - aw, ly - ah, 1, ah);
+    fillR(ctx, dk, x + w, ry, aw, 1);
+    fillR(ctx, dk, x + w + aw - 1, ry - ah + 1, 1, ah);
+  }
+}
+
+function paintDesert(ctx, Z) {
+  const { w, h, hz, u, B } = Z;
+  paintFarRidge(ctx, Z, 8 * u, 0.82, 11, hz + 1);
+  ditherGradY(ctx, B.ground, hz, h, w);
+
+  const rnd = mulberry32(101);
+  for (let i = 0; i < 42; i++) {
+    const t = rnd();
+    const y = Math.round(hz + 3 + t * t * (h - hz - 6));
+    const len = Math.round(10 + (1 - t) * 26 + rnd() * 14);
+    const x = Math.round(rnd() * w - len * 0.3);
+    const col = rnd() < 0.5 ? mix(B.ground[1], B.ground[0], 0.4) : mix(B.ground[2], B.ground[3], 0.35);
+    fillR(ctx, col, x, y, len, 1);
+  }
+
+  for (const [cx, wf, hk] of [[0.14, 0.14, 10], [0.46, 0.1, 12], [0.76, 0.14, 11]]) {
+    paintMesa(ctx, Z, Math.round((cx - wf / 2) * w), Math.round((cx + wf / 2) * w), hz + 2, hk * u, 0.72, Math.round(cx * 99));
+  }
+  paintDitherMist(ctx, w, hz + 3, 6, B.mist, B.fog + 0.2);
+
+  for (const [cx, wf, hk] of [[0.06, 0.16, 22], [0.64, 0.16, 19], [0.89, 0.18, 27]]) {
+    paintMesa(ctx, Z, Math.round((cx - wf / 2) * w), Math.round((cx + wf / 2) * w), hz + 7, hk * u, 0.42, Math.round(cx * 131));
+  }
+  paintDitherMist(ctx, w, hz + 8, 5, B.mist, B.fog);
+
+  for (const [cx, wf, hk] of [[-0.01, 0.16, 30], [0.85, 0.2, 32]]) {
+    paintMesa(ctx, Z, Math.round((cx - wf / 2) * w), Math.round((cx + wf / 2) * w), hz + 15, hk * u, 0.16, Math.round(cx * 173) + 5);
+  }
+
+  // 曲がりくねったダートロード
+  for (let y = hz + 1; y < h; y++) {
+    const t = (y - hz) / (h - hz);
+    const cx = Z.roadX(y);
+    const hw = Z.roadHalf(y);
+    const x0 = Math.round(cx - hw);
+    const wd = Math.max(1, Math.round(hw * 2));
+    const rc = mix(B.hzc, B.road[0], Math.pow(t, 0.55));
+    const ec = mix(B.hzc, B.road[1], Math.pow(t, 0.55));
+    fillR(ctx, rc, x0, y, wd, 1);
+    if (wd > 4) {
+      fillR(ctx, ec, x0, y, 1, 1);
+      fillR(ctx, ec, x0 + wd - 1, y, 1, 1);
+    }
+    if (wd > 10 && (y & 1) === 0) {
+      fillR(ctx, ec, x0 + Math.round(wd * 0.28), y, 1, 1);
+      fillR(ctx, ec, x0 + Math.round(wd * 0.72), y, 1, 1);
+    }
+  }
+
+  // サボテン
+  const cacti = [
+    [0.16, 0.58, 0.48], [0.82, 0.56, 0.45],
+    [0.24, 0.71, 0.72], [0.74, 0.74, 0.78],
+    [0.11, 0.85, 1.05], [0.88, 0.88, 1.1],
+  ];
+  for (const [fx, fy, sc] of cacti) {
+    const px = Math.round(w * fx);
+    const py = Math.round(h * fy);
+    if (Math.abs(px - Z.roadX(py)) > Z.roadHalf(py) + 6) paintCactus(ctx, Z, px, py, sc);
+  }
+
+  // 小岩・低木
+  for (let i = 0; i < 34; i++) {
+    const t = Math.pow(rnd(), 1.3);
+    const y = Math.round(hz + 12 + t * (h - hz - 16));
+    const x = Math.round(rnd() * w);
+    if (Math.abs(x - Z.roadX(y)) < Z.roadHalf(y) + 4) continue;
+    const sz = 1 + Math.round(t * 3);
+    if (rnd() < 0.6) {
+      fillEllipse(ctx, x, y - 1, sz, Math.max(1, sz - 1), B.cactus[1]);
+      fillR(ctx, B.cactus[0], x - Math.floor(sz * 0.5), y - sz, Math.max(1, sz), 1);
+    } else {
+      fillR(ctx, B.mesa[2], x - sz, y - 1, sz * 2, 2);
+      fillR(ctx, B.mesa[0], x - sz + 1, y - 2, sz, 1);
+    }
+  }
+}
+
+function paintBasinAndHill(ctx, Z) {
+  const { w, h, hz, u, B, ry } = Z;
+  const P = B.hill;
+  paintFarRidge(ctx, Z, 6 * u, 0.82, 17, hz + 1);
+  ditherGradY(ctx, B.ground, hz, h, w);
+
+  // 盆地を蛇行する川
+  for (let y = hz + 2; y < h; y++) {
+    const t = (y - hz) / (h - hz);
+    const cx = Z.riverX(y);
+    const hw = 0.6 + 3.2 * Math.pow(t, 1.25);
+    const x0 = Math.round(cx - hw);
+    const wd = Math.max(1, Math.round(hw * 2));
+    fillR(ctx, mix(B.ground[2], '#000000', 0.25), x0 - 1, y, wd + 2, 1);
+    fillR(ctx, mix(B.hzc, B.river, 0.65), x0, y, wd, 1);
+    if (wd >= 3 && y % 5 === 0) fillR(ctx, B.rim || '#FFFFFF', x0 + Math.floor(wd * 0.35), y, Math.max(1, wd >> 1), 1);
+  }
+
+  // 遠景メサ群
+  for (const [off, haze, list] of [
+    [2, 0.72, [[0.10, 0.11, 10], [0.30, 0.09, 8], [0.58, 0.12, 11], [0.84, 0.13, 12]]],
+    [16, 0.46, [[0.06, 0.14, 19], [0.24, 0.09, 14], [0.64, 0.14, 18], [0.90, 0.14, 21]]],
+    [42, 0.22, [[0.08, 0.17, 29], [0.34, 0.11, 18]]],
+  ]) {
     const base = hz + off;
     list.forEach(([cx, wf, hk], i) => {
       const x0 = Math.round((cx - wf / 2) * w);
       const x1 = Math.round((cx + wf / 2) * w);
-      if (Z.riverX) {
-        const rx = Z.riverX(base);
-        if (rx >= x0 - 3 && rx <= x1 + 3) return;
-      }
-      mesa(Z, x0, x1, base, hk * u, t, i + seed, d);
+      if (Math.abs(Z.riverX(base) - (x0 + x1) * 0.5) < (x1 - x0) * 0.45) return;
+      paintMesa(ctx, Z, x0, x1, base, hk * u, haze, i * 19 + off);
     });
-    if (mistA) mist(Z, base + 2, 6, mistA);
-  });
-}
+    paintDitherMist(ctx, w, base + 4, 8, B.mist, B.fog + haze * 0.25);
+  }
+  if (B.fog > 0.4) paintDitherMist(ctx, w, hz + 95, 22, B.mist, B.fog * 0.55);
 
-// 地面の色むら（遠いほど横に長く）
-function groundPatches(Z, y0, y1, tone) {
-  const { w, h, hz, B } = Z;
-  for (let y = y0; y < y1; y++) {
-    const uu = clampN((y - hz) / (h - hz), 0, 1);
-    const sx = 22 - 10 * uu;
-    const base = Z.groundAt(y);
-    const lc = mix(base, tone || B.mist, 0.2);
-    const dc = mix(base, '#000000', 0.13);
-    let cls = 0, rx0 = 0;
-    for (let x = 0; x <= w; x++) {
-      let c = 0;
-      if (x < w) {
-        const nz = vn2(x / sx, y / 2.4, 5);
-        c = nz > 0.64 ? 1 : nz < 0.3 ? 2 : 0;
-      }
-      if (c !== cls) {
-        if (cls) R(cls === 1 ? lc : dc, rx0, y, x - rx0, 1);
-        cls = c;
-        rx0 = x;
-      }
-    }
-  }
-}
-
-function shrub(Z, x, y, depth) {
-  const s = Math.floor(depth * 6);
-  const t = 0.5 * (1 - depth) ** 2;
-  const dk = Z.H('#4F5A2C', t);
-  const lt = Z.H('#7E8A42', t);
-  if (s < 1) {
-    R(dk, x, y, 2, 1);
-    return;
-  }
-  R('rgba(30,15,10,0.2)', x - s, y + Math.ceil(s * 0.3), 2 * s + 2, 1);
-  ellipseRows(x, y - Math.floor(s * 0.4), s + 1, Math.ceil(s * 0.6), dk);
-  R(lt, x - Math.floor(s * 0.6), y - Math.floor(s * 0.9), Math.max(1, s - 1), 1);
-  if (s > 2) {
-    R(lt, x - s, y - Math.floor(s * 0.4), 1, 1);
-    R(lt, x + 1, y - s, 1, 1);
-    R(dk, x - 1, y - s - 1, 1, 1);
-    R(dk, x + s - 1, y - s, 1, 1);
-  }
-}
-function rock(Z, x, y, depth) {
-  const s = Math.max(1, Math.floor(depth * 5));
-  const t = 0.5 * (1 - depth) ** 2;
-  const lt = Z.H('#B6A28C', t);
-  const dk = Z.H('#7A6652', t);
-  R('rgba(30,15,10,0.22)', x - 1, y + 1, 2 * s + 2, 1);
-  ellipseRows(x, y - Math.floor(s / 2), s + 1, Math.ceil(s / 2), dk);
-  R(lt, x - s + 1, y - s, Math.max(1, s), 1);
-}
-function crack(Z, x, y, depth) {
-  const len = 2 + Math.round(depth * 12);
-  const c = mix(Z.H('#B07A48', 0.2), '#000000', 0.32);
-  let yy = y;
-  for (let i = 0; i < len; i++) {
-    R(c, x + i, yy, 1, 1);
-    if (hs(x + i, y) < 0.3) yy += hs(x, i) < 0.5 ? -1 : 1;
-  }
-}
-function tuft(Z, x, y, n, c1, c2) {
-  for (let i = 0; i < n; i++) {
-    const hh = 2 + Math.floor(hs(x + i, y) * 3);
-    R(i % 2 ? c1 : c2, x + i - Math.floor(n / 2), y - hh, 1, hh);
-    if (hh > 3) R(c1, x + i - Math.floor(n / 2) + (i % 2 ? 1 : -1), y - hh, 1, 1);
-  }
-}
-// 低木・小石・割れ目の散らばり。k は遠近の倍率（小さいほど小さく描く）。
-function vegetation(Z, yMax, k, skipRoad) {
-  const { w, h, hz } = Z;
-  const rnd = mulberry32(99);
-  const n = Math.round((w * (yMax - hz)) / (k < 1 ? 230 : 300));
-  for (let i = 0; i < n; i++) {
-    const y = Math.round(hz + 9 + (yMax - hz - 10) * rnd());
-    const depth = ((y - hz) / (h - hz)) * k;
-    const x = Math.round(rnd() * w);
-    const kind = rnd();
-    if (skipRoad && Math.abs(x - Z.roadX(y)) < Z.roadHalf(y) + 3) continue;
-    if (kind < 0.55) shrub(Z, x, y, depth);
-    else if (kind < 0.75) rock(Z, x, y, depth);
-    else if (kind < 0.92) crack(Z, x, y, depth);
-    else if (depth > 0.4) tuft(Z, x, y, 3 + Math.round(depth * 2), Z.H('#B09850', 0.1), Z.H('#80703A', 0.1));
-  }
-}
-
-function groundBase(Z) {
-  const { w, h, hz } = Z;
-  const gcols = [];
-  for (let i = 0; i < 12; i++) gcols.push(Z.groundAt(hz + 1 + ((h - hz - 1) * (i + 0.5)) / 12));
-  gradRows(gcols, hz + 1, h, w);
-}
-
-// 朝・昼の荒野
-function paintFarLand(Z) {
-  const { hz, u } = Z;
-  ridge(Z, 7 * u, 0.88, 11, hz);
-  ridge(Z, 5 * u, 0.8, 23, hz + 1);
-  groundBase(Z);
-  groundPatches(Z, hz + 2, Z.h, '#FFF0D0');
-  vegetation(Z, Z.h, 1, false);
-  mesaRows(Z, [
-    [1, 0.85, 0.1, [[0.12, 0.1, 6], [0.3, 0.07, 5], [0.55, 0.09, 8], [0.77, 0.08, 6], [0.93, 0.06, 5]], 40, 0.6],
-    [2, 0.62, 0.4, [[0.03, 0.1, 15], [0.47, 0.035, 19], [0.53, 0.08, 10], [0.67, 0.15, 18], [0.86, 0.07, 24], [0.97, 0.1, 14]], 1, 1],
-    [11, 0.36, 0.9, [[0.0, 0.18, 26], [0.57, 0.1, 13], [0.8, 0.22, 30]], 11, 0.9],
-  ]);
-}
-
-function paintRoad(Z) {
-  const { h, hz } = Z;
-  for (let y = hz + 1; y < h; y++) {
-    const uu = (y - hz) / (h - hz);
-    const cx = Z.roadX(y);
-    const half = Z.roadHalf(y);
-    const t = 0.6 * (1 - uu) ** 2;
-    const c = Z.H('#E2C28E', t);
-    const x0 = Math.round(cx - half);
-    const wd = Math.max(1, Math.round(2 * half));
-    R(c, x0, y, wd, 1);
-    if (uu > 0.3 && wd > 6) {
-      R(Z.H('#B48A58', t), x0, y, 1, 1);
-      R(Z.H('#B48A58', t), x0 + wd - 1, y, 1, 1);
-      if (y % 3 !== 0) {
-        R(Z.H('#C8A070', t), x0 + Math.round(wd * 0.3), y, 1, 1);
-        R(Z.H('#C8A070', t), x0 + Math.round(wd * 0.7), y, 1, 1);
-      }
-    }
-    if (uu > 0.1 && hs(y, 9) < 0.07) R(Z.H('#8A7A66', t), x0 - 2, y, 1, 1);
-  }
-}
-
-// 手前の岩の縁（朝昼の右下）
-function paintCornerRock(Z) {
-  const { w, h } = Z;
-  const x0 = Math.round(w * 0.82);
-  const lit = Z.H('#A88868', 0);
-  const mid = Z.H('#7A5C46', 0);
-  const dk = Z.H('#4E382C', 0);
-  for (let x = x0; x < w; x++) {
-    const f = (x - x0) / (w - x0);
-    const top = Math.round(h - (0.03 + 0.1 * Math.pow(f, 0.6)) * h - (hs(x >> 1, 6) < 0.3 ? 1 : 0));
-    R(mid, x, top, 1, h - top);
-    R(lit, x, top, 1, 2);
-    if (hs(x >> 1, 8) > 0.4) R(dk, x, top + 5 + Math.floor(hs(x, 3) * 3), 1, 1);
-    for (let y = top + 6; y < h; y += 6) if (hs(x >> 2, y) > 0.2) R(dk, x, y, 1, 1);
-  }
-  R(dk, x0 + 4, h - Math.round(h * 0.07), 1, Math.round(h * 0.07));
-  tuft(Z, x0 + 3, Math.round(h * 0.9), 4, '#8A7A40', '#5E5428');
-}
-
-// ---------- 夕・夜：丘の向こうに広がる盆地 ----------
-function basinRiver(Z) {
-  const { w, h, hz, B } = Z;
-  const bed = mix(B.T('#D8B888'), B.mist, 0.35);
-  const bank = mix(B.T('#6A4830'), B.mist, 0.3);
-  const y0 = hz + 3;
-  Z.riverX = (y) => {
-    const s = clampN((y - y0) / (h - y0), 0, 1);
-    return w * (0.5 - 0.44 * Math.pow(s, 1.15)) + Math.sin(s * 10 + 0.6) * w * 0.045 * Math.min(1, s * 2.2);
-  };
-  for (let y = y0; y < h; y++) {
-    const s = (y - y0) / (h - y0);
-    const half = 0.5 + 2.4 * Math.pow(s, 1.2);
-    const cx = Z.riverX(y);
-    const wd = Math.max(1, Math.round(2 * half));
-    const xa = Math.round(cx - half);
-    if (s > 0.08) {
-      R(bank, xa - 1, y, 1, 1);
-      R(bank, xa + wd, y, 1, 1);
-    }
-    R(bed, xa, y, wd, 1);
-    if (wd > 3 && hs(y, 4) < 0.4) R(mix(bed, '#ffffff', 0.12), xa + 1, y, 1, 1);
-  }
-  // 枝分かれした細い涸れ沢
-  for (let y = hz + 30; y < hz + 120; y++) {
-    const s = (y - hz - 30) / 90;
-    const cx = Z.riverX(hz + 120) - 4 - s * 34 + Math.sin(s * 8) * 3;
-    const wd = s < 0.2 ? 1 : 1 + Math.round(s);
-    if (hs(y, 6) < 0.92) R(bed, cx, y, wd, 1);
-  }
-}
-
-function paintBasin(Z) {
-  const { w, h, hz, u } = Z;
-  ridge(Z, 5 * u, 0.88, 11, hz);
-  ridge(Z, 4 * u, 0.8, 23, hz + 1);
-  groundBase(Z);
-  groundPatches(Z, hz + 2, h, null);
-  basinRiver(Z);
-  vegetation(Z, h, 0.5, false);
-  // メサの層。遠いほど小さく低く、霞む。近い列は頂も地平線より下に見える。
-  mesaRows(Z, [
-    [1, 0.85, 0.1, [[0.04, 0.06, 5], [0.15, 0.05, 4], [0.31, 0.08, 6], [0.5, 0.05, 4], [0.62, 0.07, 6], [0.78, 0.09, 7], [0.93, 0.07, 5]], 40, 0.7],
-    [9, 0.7, 0.2, [[0.1, 0.1, 13], [0.28, 0.06, 9], [0.45, 0.08, 14], [0.7, 0.1, 15], [0.9, 0.07, 11]], 50, 0.7],
-    [24, 0.55, 0.4, [[0.03, 0.1, 20], [0.22, 0.07, 14], [0.55, 0.12, 22], [0.85, 0.1, 18]], 60, 0.55],
-    [46, 0.4, 0.7, [[0.12, 0.14, 28], [0.62, 0.1, 17], [0.88, 0.1, 22]], 70, 0.4],
-    [78, 0.24, 1, [[0.06, 0.16, 34], [0.56, 0.12, 20]], 80, 0],
-  ]);
-  mist(Z, hz + 120, 14, 0.4);
-  if (Z.B.fog) {
-    // 朝霧：谷にたまる
-    const f = Z.B.fog;
-    mist(Z, hz + 58, 14, f * 0.9);
-    mist(Z, hz + 100, 18, f);
-    mist(Z, hz + 134, 16, f * 0.8);
-  }
-}
-
-// ---------- 近景の岩の丘（右下） ----------
-function rowRuns(y, xa, xb, colorAt) {
-  let cur = null, rx0 = xa;
-  for (let x = xa; x <= xb; x++) {
-    const c = x < xb ? colorAt(x) : null;
-    if (c !== cur) {
-      if (cur) R(cur, rx0, y, x - rx0, 1);
-      cur = c;
-      rx0 = x;
-    }
-  }
-}
-
-// 丸みのある大きな岩のかたまり。輪郭はくっきり、光の側（夕は左、夜は右）に明るい面。
-function boulder(Z, cx, cy, rx, ry2, seed, blocky) {
-  const pal = Z.pal;
-  const left = Z.B.dir < 0;
-  const lean = (hs(seed, 11) - 0.5) * rx * 0.5;
-  for (let dy = -ry2; dy <= ry2; dy++) {
-    const q = dy / (ry2 + 0.6);
-    let half = blocky ? rx * (1 - 0.3 * Math.pow(Math.abs(q), 3)) * Math.sqrt(1 - Math.pow(q, 8)) : rx * Math.sqrt(1 - q * q);
-    half = Math.max(1, Math.round(half + (hs(dy + seed, seed) - 0.5) * 1.6));
-    const y = cy + dy;
-    const xa = cx - half + Math.round(lean * (dy / ry2));
-    const wd = 2 * half + 1;
-    const c = dy === -ry2 ? pal.hi : dy < -ry2 * 0.4 ? pal.mid : dy > ry2 * 0.3 ? pal.dk : pal.base;
-    R(c, xa, y, wd, 1);
-    const lw = Math.max(2, Math.round(wd * 0.26));
-    if (dy > -ry2 && dy < ry2 * 0.4) R(pal.hi, left ? xa : xa + wd - lw, y, lw, 1);
-    if (dy > -ry2 && dy < ry2 * 0.2 && lw > 3) R(pal.mid, left ? xa + lw : xa + wd - lw - 2, y, 2, 1);
-    R(pal.ol, left ? xa + wd - 1 : xa, y, 1, 1);
-    if (dy === ry2) R(pal.ol, xa, y, wd, 1);
-    else R(pal.ol, left ? xa : xa + wd - 1, y, 1, 1);
-  }
-  // 割れ目と欠け
-  let x = cx + Math.round((hs(seed, 2) - 0.5) * rx * 0.8);
-  let y = cy - ry2 + 2;
-  for (let i = 0; i < ry2 * 1.2; i++) {
-    R(pal.crack, x, y, 1, 1);
-    y++;
-    if (hs(seed + i, 5) < 0.45) x += hs(seed, i) < 0.5 ? -1 : 1;
-    if (y > cy + ry2 - 1) break;
-  }
-  R(pal.hi, left ? cx - Math.round(rx * 0.5) : cx + Math.round(rx * 0.3), cy - Math.round(ry2 * 0.2), 2, 1);
-  R(pal.rim, left ? cx - Math.round(rx * 0.6) : cx + Math.round(rx * 0.4), cy - ry2, Math.max(2, Math.round(rx * 0.3)), 1);
-  R('rgba(10,4,20,0.4)', cx - half0(rx) + 1, cy + ry2 + 1, 2 * half0(rx) - 1, 1);
-}
-const half0 = (rx) => Math.max(1, Math.round(rx * 0.8));
-
-function paintHill(Z) {
-  const { w, h, ry, pal, B } = Z;
-  const s = w / 195;
-  const rnd = mulberry32(31);
-  const left = B.dir < 0;
-  const minY = Math.min(...ry);
-  const tx0 = Math.round(w * 0.5);
-  const tx1 = Math.round(w * 0.8);
-  const lipY = (x) => Math.round(h * 0.822 + (vnoise(x / 9, 41) - 0.5) * 3);
-  Z.lipY = lipY;
-  // 1. 岩の面（色むら）
-  for (let y = Math.max(0, minY); y < h; y++) {
-    rowRuns(y, 0, w, (x) => {
-      const dy = y - ry[x];
-      if (dy < 0) return null;
-      if (dy < 2) return pal.mid;
-      const nz = vn2(x / 6, y / 4.2, 9) + (y > h * 0.93 ? -0.12 : 0);
-      return nz > 0.7 ? pal.mid : nz < 0.3 ? pal.dk : pal.base;
-    });
-  }
-  // 稜線の光の縁
+  // 近景の岩棚（角張った層状赤砂岩）
+  const lip = (x) => Math.round(h * 0.835 + (vnoise(x / 10, 41) - 0.5) * 3);
   for (let x = 0; x < w; x++) {
-    if (ry[x] >= h || hs(x, 77) > 0.75) continue;
-    R(pal.rim, x, ry[x], 1, 1);
-  }
-  // 2. 平らな座り場所（乾いた土）。右へ向かって岩になじむ。
-  for (let x = tx0; x < Math.round(w * 0.96); x++) {
-    const pSoil = x < tx1 ? 1 : 1 - (x - tx1) / (w * 0.16);
-    const ly = lipY(x);
-    for (let y = ry[x] + 2; y < ly; y++) {
-      if (hs(x, y + 7) > pSoil) continue;
-      const nz = vn2(x / 5, y / 2.2, 17);
-      let c = nz > 0.62 ? pal.soilHi : pal.soil;
-      if (y < ry[x] + 6) c = mix(c, pal.dk, 0.35);
-      R(c, x, y, 1, 1);
-    }
-  }
-  // 3. 稜線の岩と右の盛り上がり
-  const back = [];
-  for (const fx of [0.37, 0.42, 0.47]) {
-    const x = Math.round(w * fx);
-    const rx = Math.round((7 + rnd() * 6) * s);
-    const r2 = Math.round(rx * 0.62);
-    back.push([x, ry[x] + Math.round(r2 * 0.4), rx, r2, rnd() < 0.4]);
-  }
-  for (const fx of [0.84, 0.91, 0.97]) {
-    const x = Math.round(w * fx);
-    const rx = Math.round((9 + rnd() * 5) * s);
-    const r2 = Math.round(rx * 0.66);
-    back.push([x, ry[x] + Math.round(r2 * 0.5), rx, r2, rnd() < 0.4]);
-  }
-  for (const [fx, fy, rx, r2] of [[0.86, 0.765, 12, 8], [0.94, 0.79, 14, 9], [0.8, 0.77, 7, 5]]) back.push([Math.round(w * fx), Math.round(h * fy), Math.round(rx * s), Math.round(r2 * s), true]);
-  // 小さな岩片（座り場所の奥）
-  for (const fx of [0.53, 0.58, 0.64, 0.7, 0.75]) {
-    const x = Math.round(w * fx);
-    const rx = Math.round((3 + rnd() * 2) * s);
-    back.push([x, ry[x] + 3, rx, Math.max(2, Math.round(rx * 0.6)), false]);
-  }
-  back.sort((a, b) => a[1] - b[1]).forEach(([x, y, rx, r2, bk], i) => boulder(Z, x, y, rx, r2, i + 3, bk));
-  // 4. 座り場所の前の縁（崖）
-  for (let x = tx0 - 4; x < Math.round(w * 0.84); x++) {
-    const e = Math.min(x - (tx0 - 4), Math.round(w * 0.84) - 1 - x);
-    const ly = lipY(x);
-    if (ly <= ry[x] + 3) continue;
-    const hh = Math.min(Math.round((5 + hs(x >> 1, 12) * 4) * s), 2 + e);
-    R(pal.hi, x, ly, 1, 1);
-    R(pal.base, x, ly + 1, 1, Math.max(1, hh - 2));
-    R(pal.dk, x, ly + hh - 1, 1, 2);
-    if (hs(x, 13) < 0.2) R(pal.ol, x, ly + 1, 1, hh);
-    if (hs(x, 14) < 0.12) R(pal.mid, x, ly + 1, 1, 2);
-  }
-  // 5. 丘の面の大きな岩（手前ほど大きい）
-  const bl = [];
-  for (let yy = 0.84; yy < 1.08; yy += 0.04) {
-    for (let xx = 0.28 + rnd() * 0.05; xx < 1.05; ) {
-      const rx = Math.round((9 + rnd() * 18 + (yy - 0.8) * 40) * s);
-      const r2 = Math.round(rx * (0.42 + 0.3 * rnd()));
-      const cx = Math.round(w * xx);
-      const cy = Math.round(h * yy + (rnd() - 0.5) * 8);
-      xx += (rx * 1.7) / w;
-      const cxc = clampN(cx, 0, w - 1);
-      const inT = cxc >= tx0 - rx * 0.5 && cxc <= Math.round(w * 0.84) + rx * 0.5;
-      const lim = inT ? lipY(cxc) + 5 : ry[cxc] + 2;
-      if (cy - r2 < lim) continue;
-      bl.push([cx, cy, rx, r2, rnd() < 0.45]);
-    }
-  }
-  bl.sort((a, b) => a[1] - b[1]).forEach(([x, y, rx, r2, bk], i) => boulder(Z, x, y, rx, r2, i + 40, bk));
-  // 6. 割れ目
-  for (let i = 0; i < 12; i++) {
-    let x = Math.round(w * (0.3 + 0.7 * rnd()));
-    let y = Math.round(h * (0.86 + 0.14 * rnd()));
-    if (y < ry[clampN(x, 0, w - 1)] + 4) continue;
-    const len = 6 + Math.floor(rnd() * 12);
-    for (let k = 0; k < len; k++) {
-      R(pal.crack, x, y, 1, 1);
-      x += rnd() < 0.5 ? 1 : 0;
-      y += rnd() < 0.7 ? 1 : 0;
-      if (rnd() < 0.15) x += rnd() < 0.5 ? -1 : 1;
-    }
-  }
-  // 7. 座り場所の小石と風の筋
-  for (let i = 0; i < 70; i++) {
-    const x = Math.round(w * (0.5 + 0.33 * rnd()));
-    const ly = lipY(clampN(x, 0, w - 1));
-    const y = ry[clampN(x, 0, w - 1)] + 4 + Math.floor(rnd() * Math.max(1, ly - ry[clampN(x, 0, w - 1)] - 5));
-    if (y >= ly - 1) continue;
-    const sz = rnd() < 0.3 ? 2 : 1;
-    R('rgba(10,4,20,0.35)', x, y + 1, sz + 1, 1);
-    R(pal.pebble, x, y, sz + (rnd() < 0.3 ? 1 : 0), 1);
-    if (sz > 1) R(pal.hi, x, y - 1, 1, 1);
-  }
-  // 8. 乾いた草の房
-  const sp = [[0.5, 0.835], [0.6, 0.826], [0.79, 0.826], [0.83, 0.74], [0.52, 0.78], [0.72, 0.745], [0.46, 0.9], [0.62, 0.95], [0.9, 0.9]];
-  for (const [fx, fy] of sp) tuft(Z, Math.round(w * fx), Math.round(h * fy), 4 + Math.floor(rnd() * 3), pal.g1, pal.g2);
-}
-
-// ---------- 静的な絵全体 ----------
-function paintStaticSky(Z) {
-  paintSky(Z);
-}
-function paintStaticLand(Z) {
-  if (!Z.near) {
-    paintFarLand(Z);
-    paintRoad(Z);
-    paintCornerRock(Z);
-  } else {
-    paintBasin(Z);
-    paintHill(Z);
-  }
-}
-
-// ---------- 動く部分 ----------
-function cloudPuff(x, y, s, body, edge, edgeDy) {
-  const puffs = [[0, 0, 9, 3], [-8, 1, 6, 2], [8, 1, 7, 2], [-3, -3, 6, 3], [4, -4, 5, 3]];
-  for (const [dx, dy, rx, ry] of puffs) ellipseRows(Math.round(x + dx * s), Math.round(y + dy * s + edgeDy), Math.round(rx * s), Math.max(1, Math.round(ry * s)), edge);
-  for (const [dx, dy, rx, ry] of puffs) ellipseRows(Math.round(x + dx * s), Math.round(y + dy * s), Math.round(rx * s), Math.max(1, Math.round(ry * s)), body);
-}
-function stratus(x, y, rx, ry, body, edge, seed) {
-  for (let dy = -ry; dy <= ry; dy++) {
-    const half = Math.round(rx * Math.sqrt(Math.max(0, 1 - (dy / (ry + 0.5)) ** 2)));
-    const c = dy === ry ? edge : body;
-    for (let i = -half; i <= half; i += 1) {
-      if (Math.abs(i) > half * 0.7 && hs(i + seed, dy + 9) < 0.35) continue;
-      R(c, x + i, y + dy, 1, 1);
-    }
-  }
-}
-function paintCloudsDyn(Z, frame) {
-  const { w, h, hz, B } = Z;
-  const span = w + 90;
-  const at = (f, sp) => ((Math.round(f * span + frame * sp) % span) + span) % span - 45;
-  const puffs = (list, body, edge) => list.forEach(([f, y, s, sp], i) => {
-    const x = at(f, sp);
-    cloudPuff(x, y, s, body, edge, 1);
-    // 雲が地面に落とす影
-    const sy = hz + 22 + i * 26;
-    ellipseRows(Math.round(x * 0.9 + 14), sy, Math.round(20 * s), 3 + Math.round(s * 2), 'rgba(60,40,20,0.12)');
-  });
-  switch (B.clouds) {
-    case 'noon':
-      puffs([[0.1, hz - 40, 1.1, 0.08], [0.55, hz - 26, 0.8, 0.06], [0.85, hz - 62, 1.3, 0.05], [0.3, hz - 70, 0.9, 0.07]], '#F6FAFC', '#BCD2E0');
-      stratus(at(0.7, 0.03), hz - 14, 38, 2, 'rgba(255,255,255,0.7)', 'rgba(200,220,235,0.7)', 3);
-      break;
-    case 'forenoon':
-      puffs([[0.2, hz - 34, 0.9, 0.07], [0.7, hz - 58, 1.1, 0.05], [0.45, hz - 20, 0.7, 0.06]], '#F8FBFC', '#C4D8E6');
-      stratus(at(0.1, 0.03), hz - 12, 34, 2, 'rgba(255,255,255,0.65)', 'rgba(210,225,238,0.65)', 5);
-      break;
-    case 'afternoon':
-      puffs([[0.15, hz - 44, 1.2, 0.07], [0.6, hz - 30, 0.9, 0.05], [0.9, hz - 64, 1.0, 0.06]], '#FBF6EA', '#D8CCB0');
-      stratus(at(0.4, 0.03), hz - 16, 40, 2, 'rgba(255,248,230,0.7)', 'rgba(232,216,184,0.7)', 7);
-      break;
-    case 'morning':
-      stratus(at(0.25, 0.05), hz - 22, 34, 2, '#EBD8D6', '#F8C4A0', 1);
-      stratus(at(0.7, 0.04), hz - 36, 44, 2, '#E6D8DC', '#F6C0A4', 2);
-      stratus(at(0.5, 0.03), hz - 52, 36, 2, '#DDD8E2', '#F0D0BC', 3);
-      cloudPuff(at(0.9, 0.04), hz - 12, 0.7, '#F2E2D8', '#F4B898', 1);
-      break;
-    case 'early':
-      stratus(at(0.3, 0.04), hz - 20, 36, 2, '#E8D0D4', '#F8B890', 11);
-      stratus(at(0.75, 0.03), hz - 38, 44, 2, '#D6D0DE', '#F2C4A8', 12);
-      break;
-    case 'dawn':
-      stratus(at(0.35, 0.03), hz - 18, 40, 2, '#3A3058', '#C88478', 13);
-      stratus(at(0.8, 0.02), hz - 40, 34, 2, '#22284A', '#7A5A78', 14);
-      break;
-    case 'dusk':
-      stratus(at(0.25, 0.04), hz - 14, 44, 3, '#8A5A78', '#F4A868', 15);
-      stratus(at(0.7, 0.05), hz - 30, 48, 2, '#6E4C78', '#F09A64', 16);
-      stratus(at(0.45, 0.04), hz - 52, 40, 2, '#4E3C70', '#C06A6A', 17);
-      break;
-    case 'sunset':
-      stratus(at(0.2, 0.04), hz - 12, 46, 4, '#6A3E68', '#F29A58', 1);
-      stratus(at(0.62, 0.05), hz - 24, 52, 3, '#5A3866', '#EE8452', 2);
-      stratus(at(0.9, 0.03), hz - 40, 40, 3, '#4A3260', '#D8685A', 3);
-      stratus(at(0.4, 0.04), hz - 56, 50, 3, '#3A2A5A', '#B24E62', 4);
-      cloudPuff(at(0.78, 0.04), hz - 15, 0.9, '#6E4070', '#F4A060', 1);
-      break;
-    case 'night':
-      stratus(at(0.3, 0.03), hz - 16, 44, 2, '#2A2650', '#7A4A6A', 18);
-      stratus(at(0.75, 0.02), hz - 36, 36, 2, '#1C2244', '#4A3A62', 19);
-      break;
-    case 'late':
-      stratus(at(0.3, 0.03), hz - 26, 44, 2, '#16223E', '#34486E', 1);
-      stratus(at(0.75, 0.02), hz - 46, 36, 2, '#152038', '#2E4066', 2);
-      break;
-    default:
-  }
-}
-
-function paintStarsDyn(Z, frame) {
-  if (!Z.B.stars) return;
-  for (const s of stars(Z)) {
-    if (s.i % 6 !== 0) continue;
-    const ph = (frame + s.i * 17) % 70;
-    if (ph < 3) R('#1A2644', s.x, s.y, 1, 1);
-    else if (ph >= 40 && ph < 43) {
-      R('#CFE0FF', s.x, s.y, 1, 1);
-      R('#8AA0D0', s.x - 1, s.y, 1, 1);
-      R('#8AA0D0', s.x + 1, s.y, 1, 1);
-      R('#8AA0D0', s.x, s.y - 1, 1, 1);
-      R('#8AA0D0', s.x, s.y + 1, 1, 1);
-    }
-  }
-}
-
-function paintHazeDyn(Z, frame) {
-  const { w, h, hz, B } = Z;
-  const [a, n] = B.haze;
-  const span = w + 90;
-  for (let i = 0; i < n; i++) {
-    const y = Math.round(hz + 5 + hs(i, 1) * h * (Z.near ? 0.3 : 0.16));
-    const len = 28 + Math.round(hs(i, 3) * 40);
-    const sp = 0.05 + hs(i, 4) * 0.06;
-    const x = ((Math.round(hs(i, 2) * span + frame * sp) % span) + span) % span - 45;
-    R(rgba(B.mist, a * 0.5), x + 4, y - 1, len - 8, 1);
-    R(rgba(B.mist, a), x, y, len, 1);
-    R(rgba(B.mist, a * 0.5), x + 6, y + 1, len - 12, 1);
-  }
-}
-
-const WALK_LEGS = [['.P..P.', '.B...B'], ['..PP..', '..BB..'], ['.P..P.', 'B...B.'], ['..PP..', '..BB..']];
-function paintTraveler(Z, frame) {
-  const { h } = Z;
-  const yf = Math.round(h * 0.645);
-  const x = Math.round(Z.roadX(yf)) - 3;
-  const k = Math.floor(frame / 3) % 4;
-  // 影（向きと長さは時間帯の表の cast）。向き 0 は足元に短く。
-  const [cd, cl] = Z.B.cast;
-  if (cd > 0) {
-    R('rgba(70,40,20,0.35)', x + 4, yf, cl, 1);
-    R('rgba(70,40,20,0.25)', x + 4 + Math.round(cl * 0.45), yf - 1, Math.round(cl * 0.67), 1);
-  } else if (cd < 0) {
-    R('rgba(70,40,20,0.35)', x + 2 - cl, yf, cl, 1);
-    R('rgba(70,40,20,0.25)', x + 2 - Math.round(cl * 0.67), yf - 1, Math.round(cl * 0.67), 1);
-  } else {
-    R('rgba(70,40,20,0.3)', x + 1, yf, cl, 1);
-  }
-  sprite(
-    ['..HH..', 'hHHHHh', '..SS..', '.RRRR.', 'EKKKKc', '.KkkK.', '.CCCc.', WALK_LEGS[k][0], WALK_LEGS[k][1]],
-    x, yf - 9,
-  );
-  // 足元の土ぼこり
-  const q = frame % 12;
-  if (q < 4) {
-    const dx = Math.floor(frame / 12) % 2 ? 0 : 5;
-    R('rgba(228,200,150,0.8)', x + dx, yf, 1, 1);
-    if (q > 0) R('rgba(228,200,150,0.6)', x + dx + (q > 1 ? 1 : -1), yf - 1, 1, 1);
-  }
-}
-
-// ---------- 焚き火 ----------
-function glowRings(fx, fy, scale, flick) {
-  const rings = [[48, 32, 0.05], [36, 24, 0.08], [25, 16, 0.11], [14, 9, 0.15]];
-  for (const [rx, ry, al] of rings) {
-    ellipseRows(fx, fy - 4, Math.round(rx * scale), Math.round(ry * scale), `rgba(255,150,60,${(al + flick).toFixed(3)})`);
-  }
-}
-function flame(fx, fy, hgt, wid, frame) {
-  const f = Math.floor(frame / 2) % 4;
-  for (let i = 0; i < hgt; i++) {
-    const wi = Math.max(1, Math.round(wid * (1 - Math.pow(i / hgt, 1.4))));
-    const off = Math.round(Math.sin(f * 1.7 + i * 0.8) * i * 0.2);
-    const y = fy - i;
-    R('#C8641E', fx - Math.floor(wi / 2) + off, y, wi, 1);
-    if (i < hgt * 0.85 && wi > 2) R('#F07A28', fx - Math.floor((wi - 2) / 2) + off, y, wi - 2, 1);
-    if (i < hgt * 0.6 && wi > 4) R('#FFC24A', fx - Math.floor((wi - 4) / 2) + off, y, wi - 4, 1);
-    if (i < hgt * 0.3 && wi > 5) R('#FFF2B0', fx - Math.floor((wi - 5) / 2) + off, y, wi - 5, 1);
-  }
-}
-function logLine(x0, y0, x1, y1) {
-  const n = Math.max(Math.abs(x1 - x0), 1);
-  for (let i = 0; i <= n; i++) {
-    const x = x0 + ((x1 - x0) * i) / n;
-    const y = y0 + ((y1 - y0) * i) / n;
-    R('#3A2410', x, y, 1, 2);
-    R('#5E3C22', x, y, 1, 1);
-    if (i % 4 === 2) R('#2A180A', x, y + 1, 1, 1);
-  }
-  R('#C89A60', x1, y1, 1, 2);
-  R('#E2BC84', x1, y1, 1, 1);
-}
-// 石の輪。前半分は炎と人物より手前に描く。
-function stoneRing(Z, fx, fy, front) {
-  const T = Z.B.T;
-  const sl = mix(T('#B8AC9C'), '#A09080', 0.3);
-  const sd = T('#5A4E44');
-  const n = 14;
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2;
-    const sx = Math.round(fx + Math.cos(a) * 12);
-    const sy = Math.round(fy + Math.sin(a) * 3.6);
-    const isFront = Math.sin(a) >= 0;
-    if (isFront !== front) continue;
-    const big = isFront ? 1 : 0;
-    R(sd, sx - 2, sy - 1 + (1 - big), 4 + big, 2 + big);
-    R(sl, sx - 2, sy - 1 + (1 - big), 4 + big, 1);
-    if (isFront) R(Z.B.T('#2A2018'), sx - 1, sy + 2, 4, 1);
-  }
-}
-function fireBedEvening(Z, fx, fy) {
-  R('rgba(10,4,10,0.35)', fx - 12, fy + 1, 25, 2);
-  R('#2A1810', fx - 8, fy - 1, 17, 2);
-  logLine(fx - 8, fy - 1, fx + 3, fy - 5);
-  logLine(fx + 8, fy - 1, fx - 3, fy - 5);
-  logLine(fx - 5, fy, fx + 6, fy - 2);
-}
-function tripodAndPot(fx, fy) {
-  const wood = '#3E2A1C';
-  const top = fy - 30;
-  // 奥の脚
-  for (let i = 0; i <= 26; i++) R('#2A1C12', fx + 2 - Math.round((i * 2) / 26), top + i + 2, 1, 1);
-  for (let i = 0; i <= 31; i++) {
-    R(wood, fx - 10 + Math.round((i * 10) / 31), fy + 1 - i, 1, 1);
-    R(wood, fx + 10 - Math.round((i * 10) / 31), fy + 1 - i, 1, 1);
-    if (i % 5 < 3) {
-      R('#5A4028', fx - 10 + Math.round((i * 10) / 31) + 1, fy + 1 - i, 1, 1);
-    }
-  }
-  R(wood, fx - 1, top - 1, 3, 2);
-  // 鎖と鍋
-  for (let i = 0; i < 7; i++) R(i % 2 ? '#8A8A8A' : '#5A5A5A', fx, top + 1 + i, 1, 1);
-  R('#6A6A6A', fx - 3, top + 7, 7, 1);
-  R('#8A8A8A', fx - 6, top + 8, 13, 1);      // 縁
-  R('#3A3A3A', fx - 5, top + 9, 11, 7);
-  R('#2A2A2A', fx - 4, top + 15, 9, 2);
-  R('#5E5E5E', fx - 5, top + 9, 1, 6);
-  R('#4A4A4A', fx - 3, top + 10, 1, 4);
-  R('#1E1E1E', fx + 2, top + 11, 4, 4);
-  R('#6A6A6A', fx - 7, top + 9, 1, 2);
-  R('#6A6A6A', fx + 7, top + 9, 1, 2);
-}
-function steamSmoke(fx, fy, frame, night) {
-  const n = night ? 7 : 16;
-  for (let i = 0; i < n; i++) {
-    const L = night ? 50 : 66;
-    const p = (frame * 0.7 + (i * L) / n) % L;
-    const f = p / L;
-    const x = fx + (night ? 2 : 8) - p * 0.5 + Math.sin(p * 0.22 + i * 2) * 1.8;
-    const y = (night ? fy - 7 : fy - 14) - p * 1.05;
-    const a = (1 - f) * (night ? 0.22 : 0.4);
-    const col = night ? `rgba(80,96,140,${a.toFixed(3)})` : i % 2 ? `rgba(220,200,200,${a.toFixed(3)})` : `rgba(160,130,150,${a.toFixed(3)})`;
-    const s = f > 0.5 ? 3 : f > 0.2 ? 2 : 1;
-    R(col, x, y, s, s);
-  }
-  if (!night) {
-    // 鍋の湯気
-    for (let i = 0; i < 5; i++) {
-      const p = (frame * 0.9 + i * 6) % 30;
-      R(`rgba(255,250,245,${(0.6 * (1 - p / 30)).toFixed(3)})`, fx - 3 + Math.sin(p * 0.4 + i) * 1.6 - p * 0.25, fy - 23 - p * 0.65, 1 + (p > 12 ? 1 : 0), 1);
-    }
-  }
-}
-function sparks(fx, fy, frame, many) {
-  const n = many ? 5 : 4;
-  for (let i = 0; i < n; i++) {
-    const per = 70 + i * 11;
-    const ph = (frame + i * 29) % per;
-    if (ph > 22) continue;
-    const seed = Math.floor((frame + i * 29) / per);
-    const dx = (hs(i, seed) - 0.5) * 10;
-    const x = fx + dx + ph * (hs(i + 9, seed) - 0.5) * 0.3;
-    const y = fy - 5 - ph * 0.75;
-    R(ph < 14 ? '#FFB040' : '#C8641E', x, y, 1, 1);
-  }
-}
-
-// ---------- 人物（座って鍋をかき混ぜる。左向き。高さ28ドット） ----------
-Object.assign(P, { p: '#352D27', L: '#A8714A', e: '#B5805A', T: '#8A9A6A', Q: '#B04A32', q: '#873824', N: '#3A4258', n: '#2A3042' });
-const SIT = [
-  '..........hhhh...........',
-  '.........hHHHHh..........',
-  '.........hHHHHHh.........',
-  '........hHHhhhHHh........',
-  '......hhhHHHHHHHhhh......',
-  '....hhhhhhhhhhhhhhhhhh...',
-  '....hHHHHHHHHHHHHHHhh....',
-  '.....SSShhhhhhhhhh.......',
-  '.....SSSSehh.hh..........',
-  '.....SSSSeQQQqq..........',
-  '......SSeQQQQQqRr........',
-  '.......QQQQQqRRRRr.......',
-  '......RRQQqRRRRRRRr......',
-  '.....TRRRRRRRRRRRRRr.....',
-  '.....TRRRRRRRRRRRRRRr....',
-  '.....RRRRRRRRRRRRRRRr....',
-  '.....RRRRRRRRRRRRRRRrr...',
-  '....RRRRRRRRRRRRRRRRrr...',
-  '....RRRRrRRRRRRRRRRRrr...',
-  'NNN.RRRRRrRRRRRRRRRrr....',
-  'NNNNNNNNRRRRRRRRRRRrr....',
-  'NNNNNNNNNNNNNRRRRRRr.....',
-  'NNNNNNNNNNNNNNNNRRr......',
-  'NNNNNNNNNNnnnNNNNNN......',
-  'NNNNNNNNNNNNNNNNNNN......',
-  'NNnNNNNNNNNNNNNNnn.......',
-  'NNNnNNNN.......NNN.......',
-  'BBBBBN...................',
-];
-function paintCook(fx, fy, frame) {
-  const px = fx + 12;
-  const y0 = fy - 26;
-  R('rgba(10,4,10,0.4)', px - 1, fy + 2, 22, 1);
-  R('rgba(10,4,10,0.25)', px + 3, fy + 3, 18, 1);
-  sprite(SIT, px, y0, '#1C120C');
-  // 腕と棒（かき混ぜる）
-  const s = Math.floor(frame / 3) % 4;
-  const sw = [0, 1, 2, 1][s];
-  const shx = px + 9, shy = y0 + 12;           // 肩
-  const elx = px + 7, ely = y0 + 18;           // ひじ
-  const hx = px + 2 + sw, hy = y0 + 14;        // 手
-  const seg = (xa, ya, xb, yb, c, c2) => {
-    const n = Math.max(Math.abs(xb - xa), Math.abs(yb - ya));
-    for (let i = 0; i <= n; i++) {
-      const x = xa + ((xb - xa) * i) / n, y = ya + ((yb - ya) * i) / n;
-      R(c, x, y, 2, 2);
-      R(c2, x, y, 2, 1);
-    }
-  };
-  seg(shx, shy, elx, ely, P.r, P.R);
-  seg(elx, ely, hx + 1, hy, P.R, P.T);
-  R(P.S, hx - 1, hy - 1, 3, 3);
-  R(P.e, hx - 1, hy + 1, 3, 1);
-  // 棒
-  const tipX = fx + 1 + sw, tipY = fy - 19;
-  const len = hx - tipX;
-  for (let i = 0; i <= len; i++) R('#7A5A38', hx - 1 - i, hy - Math.round(((hy - tipY) * i) / Math.max(1, len)), 1, 1);
-}
-function paintPackOnGround(bx, gy) {
-  R('rgba(10,4,10,0.35)', bx - 2, gy, 15, 2);
-  R(P.K, bx, gy - 12, 11, 12);
-  R(P.k, bx, gy - 1, 11, 1);
-  R(P.k, bx + 7, gy - 12, 4, 12);
-  R(P.k, bx + 1, gy - 6, 7, 1);
-  R('#8A7448', bx + 2, gy - 10, 5, 3);
-  R('#B8A070', bx + 3, gy - 4, 3, 2);
-  R(P.k, bx + 1, gy - 12, 1, 6);
-  R(P.R, bx - 1, gy - 17, 13, 5);
-  R(P.r, bx - 1, gy - 13, 13, 1);
-  R(P.r, bx + 3, gy - 17, 1, 5);
-  R(P.r, bx + 8, gy - 17, 1, 5);
-  R(P.T, bx, gy - 17, 11, 1);
-}
-function paintBedroll(bx, gy) {
-  R('rgba(10,4,10,0.35)', bx - 1, gy + 1, 19, 1);
-  R(P.r, bx, gy - 6, 17, 7);
-  R(P.R, bx + 1, gy - 6, 15, 5);
-  R(P.T, bx + 1, gy - 6, 15, 1);
-  R(P.r, bx + 4, gy - 6, 1, 7);
-  R(P.r, bx + 12, gy - 6, 1, 7);
-  R('#8A7448', bx + 4, gy - 4, 1, 3);
-  R('#8A7448', bx + 12, gy - 4, 1, 3);
-  R(P.T, bx - 1, gy - 5, 2, 5);
-  R(P.r, bx, gy - 4, 1, 3);
-  R(P.R, bx + 16, gy - 5, 2, 5);
-}
-
-// 寝袋で眠る人（右が頭、背負い袋を枕に。長さ約30ドット）
-function paintSleeper(fx, fy, frame) {
-  const lx = fx + 12;
-  const gy = fy + 3;
-  const br = Math.floor(frame / 12) % 4;
-  const up = br === 1 || br === 2 ? 1 : 0;
-  R('rgba(4,6,20,0.45)', lx - 3, gy, 36, 2);
-  // 枕の背負い袋
-  R(P.K, lx + 21, gy - 10, 10, 10);
-  R(P.k, lx + 21, gy - 1, 10, 1);
-  R(P.k, lx + 27, gy - 10, 4, 10);
-  R('#8A7448', lx + 22, gy - 8, 4, 3);
-  R(P.k, lx + 22, gy - 4, 6, 1);
-  R(P.R, lx + 20, gy - 12, 12, 2);
-  // 寝袋に入った体
-  R(P.R, lx, gy - 8 - up, 22, 8 + up);
-  R(P.r, lx, gy - 2, 22, 2);
-  R(P.r, lx + 7, gy - 8 - up, 1, 7 + up);
-  R(P.r, lx + 14, gy - 8 - up, 1, 7 + up);
-  R(P.R, lx + 1, gy - 9 - up, 20, 1);
-  R(P.T, lx + 2, gy - 8 - up, 5, 1);
-  R(P.T, lx + 9, gy - 8 - up, 4, 1);
-  R('#7C8E66', lx + 16, gy - 8 - up, 4, 1);
-  R(P.r, lx + 3, gy - 5, 3, 1);
-  R(P.r, lx + 10, gy - 4, 3, 1);
-  // 足先（ブーツ）
-  R(P.B, lx - 4, gy - 4, 4, 4);
-  R('#3E342C', lx - 4, gy - 4, 4, 1);
-  R('#6A5A48', lx - 4, gy - 1, 4, 1);
-  // 肩のコートと頭
-  R(P.C, lx + 19, gy - 9 - up, 5, 7 + up);
-  R(P.L, lx + 19, gy - 9 - up, 5, 1);
-  R(P.c, lx + 19, gy - 3, 5, 1);
-  // 顔にのせた帽子
-  R(P.S, lx + 23, gy - 5, 2, 2);
-  R(P.H, lx + 20, gy - 12 - up, 9, 4);
-  R(P.h, lx + 19, gy - 9 - up, 11, 1);
-  R(P.H, lx + 22, gy - 15 - up, 4, 3);
-  R(P.h, lx + 22, gy - 15 - up, 4, 1);
-}
-
-// ---------- 新しい姿勢（頭と上半身は座った人物と同じ描き方。左向き） ----------
-const HEAD = SIT.slice(0, 11);
-const TORSO = [
-  '.......QQQQQqRRRRr.......',
-  '......RRQQqRRRRRRRr......',
-  '.....TRRRRRRRRRRRRRr.....',
-  '.....TRRRRRRRRRRRRRRr....',
-  '.....RRRRRRRRRRRRRRRr....',
-  '.....RRRRRRRRRRRRRRRr....',
-  '.....RRRRrRRRRRRRRRrr....',
-  '.....RRRRRRRRRRRRRRrr....',
-  '.....rRRRRRRRRRRRRrr.....',
-];
-const HEM = '......rrrrrrrrrrrrr......';
-// 立つ人（高さ30）
-const STAND = [
-  ...HEAD, ...TORSO, HEM,
-  '......NNNNNNNNNNNNN......',
-  '......NNNNNNNnNNNNN......',
-  '......NNNNNN.NNNNNN......',
-  '......NNNNN...NNNNN......',
-  '......NNNNN...NNNNN......',
-  '......NNNnN...NNnNN......',
-  '......NNNNN...NNNNN......',
-  '.....BBBBBB..BBBBBB......',
-  '.....BBBBBB..BBBBBB......',
-];
-// しゃがむ人（高さ26）。ひざを前に出し、かかとを浮かせる。
-const CROUCH = [
-  ...HEAD, ...TORSO, HEM,
-  '..NNNNNNNNNNNNNNNNNr.....',
-  '.NNNNNNNNNNNNNNNNNN......',
-  '.NNNNnNNNNNNNNNNNN.......',
-  '.NNNNN.......NNNNNN......',
-  'BBBBBB.......BBBBBBB.....',
-];
-// 腕（肩・ひじ・手の3点）
-function armTo(sh, el, hd) {
-  const seg = (xa, ya, xb, yb, c, c2) => {
-    const n = Math.max(Math.abs(xb - xa), Math.abs(yb - ya), 1);
-    for (let i = 0; i <= n; i++) {
-      const x = xa + ((xb - xa) * i) / n, y = ya + ((yb - ya) * i) / n;
-      R(c, x, y, 2, 2);
-      R(c2, x, y, 2, 1);
-    }
-  };
-  seg(sh[0], sh[1], el[0], el[1], P.r, P.R);
-  seg(el[0], el[1], hd[0], hd[1], P.R, P.T);
-  R(P.S, hd[0] - 1, hd[1] - 1, 3, 3);
-  R(P.e, hd[0] - 1, hd[1] + 1, 3, 1);
-}
-const lerp = (a, b, t) => a + (b - a) * t;
-
-// 熾火（強さ strong のときは、ところどころ明るい火の粉が光る）
-function embers(fx, fy, frame, strong) {
-  const pulse = [0, 1, 2, 1, 0, 1][Math.floor(frame / 2) % 6];
-  const co = ['#7A2410', '#C04A1C', '#F07A28'];
-  for (let i = 0; i < 6; i++) R(co[(pulse + i) % 3], fx - 5 + i * 2, fy - 2 - (i % 2), 2, 1);
-  if (strong) for (let i = 0; i < 4; i++) if (hs(i, Math.floor(frame / 5)) < 0.55) R('#FFB040', fx - 4 + i * 3 + (i % 2), fy - 3 - (i % 2), 1, 1);
-}
-// 熾火から立つ細い煙
-function thinSmoke(fx, fy, frame) {
-  for (let i = 0; i < 5; i++) {
-    const L = 64;
-    const p = (frame * 0.6 + i * 13) % L;
-    const f = p / L;
-    const x = fx + 1 + Math.sin(p * 0.2 + i * 1.7) * 1.8 + p * 0.1;
-    const y = fy - 5 - p * 0.95;
-    R(`rgba(176,168,196,${((1 - f) * 0.34).toFixed(3)})`, x, y, f > 0.6 ? 2 : 1, 1);
-  }
-}
-function woodPile(bx, gy) {
-  R('rgba(10,4,10,0.35)', bx - 1, gy + 1, 20, 1);
-  logLine(bx, gy - 1, bx + 15, gy - 3);
-  logLine(bx + 1, gy + 1, bx + 16, gy);
-  logLine(bx + 2, gy - 4, bx + 13, gy - 6);
-  R('#9A7A48', bx + 6, gy - 5, 1, 7);
-  R('#9A7A48', bx + 7, gy - 5, 1, 7);
-}
-
-// 寝袋から上半身を起こす人（夜明け）。右の背負い袋にもたれ、ときどき腕を伸ばす。
-function paintSitUp(Z, fx, fy, frame) {
-  const lx = fx + 12;
-  const gy = fy + 3;
-  R('rgba(4,6,20,0.45)', lx - 3, gy, 36, 2);
-  R(P.K, lx + 21, gy - 10, 10, 10);
-  R(P.k, lx + 21, gy - 1, 10, 1);
-  R(P.k, lx + 27, gy - 10, 4, 10);
-  R('#8A7448', lx + 22, gy - 8, 4, 3);
-  R(P.k, lx + 22, gy - 4, 6, 1);
-  R(P.R, lx + 20, gy - 12, 12, 2);
-  const sx = lx + 3;
-  const sy = gy - 24;
-  sprite([...HEAD, ...TORSO], sx, sy, '#1C120C');
-  // 寝袋（腰から下）
-  R(P.R, lx, gy - 8, 22, 8);
-  R(P.r, lx, gy - 2, 22, 2);
-  R(P.r, lx + 7, gy - 8, 1, 7);
-  R(P.r, lx + 14, gy - 8, 1, 7);
-  R(P.r, lx + 6, gy - 9, 14, 1);
-  R(P.T, lx + 2, gy - 8, 5, 1);
-  R(P.T, lx + 9, gy - 8, 4, 1);
-  R(P.r, lx + 3, gy - 5, 3, 1);
-  R(P.r, lx + 10, gy - 4, 3, 1);
-  R(P.B, lx - 4, gy - 4, 4, 4);
-  R('#3E342C', lx - 4, gy - 4, 4, 1);
-  R('#6A5A48', lx - 4, gy - 1, 4, 1);
-  // 腕を伸ばす（約3.5秒に1回、ゆっくり上がって下りる）
-  const ph = frame % 50;
-  const e = ph < 30 ? Math.sin((ph / 30) * Math.PI) : 0;
-  armTo([sx + 9, sy + 12], [lerp(sx + 8, sx + 5, e), lerp(sy + 18, sy + 4, e)], [lerp(sx + 4, sx + 2, e), lerp(sy + 15, sy - 4, e)]);
-}
-
-// 立って寝袋を背負い袋にくくる人（早朝）。右向き。
-function paintPacker(Z, fx, fy, frame) {
-  const px = fx + 10;
-  const y0 = fy + 2 - 30;
-  const bx = fx + 34;
-  R('rgba(10,4,10,0.35)', px + 3, fy + 2, 22, 1);
-  paintPackOnGround(bx, fy + 1);
-  R(P.R, bx + 11, fy - 15, 3, 9);
-  R(P.r, bx + 13, fy - 15, 1, 9);
-  R(P.T, bx + 11, fy - 15, 2, 1);
-  sprite(STAND, px, y0, '#1C120C', true);
-  const k = Math.floor(frame / 5) % 4;
-  const hx = bx + 3 + [0, 1, 0, -1][k];
-  const hy = fy - 12 + [0, 1, 2, 1][k];
-  armTo([px + 15, y0 + 12], [px + 19, y0 + 18], [hx, hy]);
-  // 引いているひも
-  R(P.k, hx + 1, hy + 2, 1, 3);
-}
-
-// しゃがんで火をおこす人（夕暮れ）。左向き。火に手を伸ばして息を吹きかける。
-function paintFireStarter(Z, fx, fy, frame) {
-  const px = fx + 10;
-  const y0 = fy + 2 - 26;
-  paintPackOnGround(fx + 38, fy);
-  woodPile(fx + 30, fy + 9);
-  R('rgba(10,4,10,0.4)', px - 1, fy + 2, 22, 1);
-  sprite(CROUCH, px, y0, '#1C120C');
-  const s = Math.floor(frame / 4) % 3;
-  const hx = fx + 5 + [0, 1, 0][s];
-  const hy = fy - 4 + [0, 0, 1][s];
-  armTo([px + 9, y0 + 12], [px + 4, y0 + 19], [hx, hy]);
-  // 手にした細い枝
-  for (let i = 0; i < 5; i++) R('#7A5A38', hx - 1 - i, hy + 1 - (i > 2 ? 1 : 0), 1, 1);
-}
-
-// 器を手にして食べる人（夜）。座った人物と同じ姿で、鍋の代わりに器を口へ運ぶ。
-function paintEater(Z, fx, fy, frame) {
-  const px = fx + 12;
-  const y0 = fy - 26;
-  R('rgba(10,4,10,0.4)', px - 1, fy + 2, 22, 1);
-  R('rgba(10,4,10,0.25)', px + 3, fy + 3, 18, 1);
-  sprite(SIT, px, y0, '#1C120C');
-  const k = Math.floor(frame / 9) % 6;
-  const up = [0, 0, 0.5, 1, 1, 0.5][k];
-  const hx = Math.round(lerp(px + 2, px + 4, up));
-  const hy = Math.round(lerp(y0 + 16, y0 + 12, up));
-  armTo([px + 9, y0 + 12], [px + 8, y0 + 18], [hx, hy]);
-  // 器
-  R('#8A8A8A', hx - 3, hy + 1, 7, 1);
-  R('#5A5A5A', hx - 2, hy + 2, 5, 1);
-  R('#3A3A3A', hx - 1, hy + 3, 3, 1);
-  if (up < 0.6) R('#C8641E', hx - 2, hy, 4, 1);
-  R(P.S, hx - 1, hy - 1, 3, 2);
-}
-
-function paintCamp(Z, frame) {
-  const { band, fx, fy, B } = Z;
-  const flick = frame % 3 === 1 ? 0.02 : frame % 5 === 2 ? -0.01 : 0;
-  const pose = B.pose;
-  if (pose === 'cook') {
-    glowRings(fx, fy, 1.15, flick);
-    paintPackOnGround(fx + 37, fy - 1);
-    paintBedroll(fx + 33, fy + 8);
-    stoneRing(Z, fx, fy, false);
-    fireBedEvening(Z, fx, fy);
-    flame(fx, fy - 3, 13, 9, frame);
-    tripodAndPot(fx, fy);
-    paintCook(fx, fy, frame);
-    stoneRing(Z, fx, fy, true);
-    R(`rgba(255,160,70,${0.1 + flick})`, fx + 10, fy - 14, 5, 14);
-    steamSmoke(fx, fy, frame, false);
-    sparks(fx, fy - 8, frame, false);
-    return;
-  }
-  const F = B.fire;
-  glowRings(fx, fy, F.glow, flick * 0.6);
-  if (pose === 'eat') {
-    paintPackOnGround(fx + 37, fy - 1);
-    paintBedroll(fx + 33, fy + 8);
-  }
-  stoneRing(Z, fx, fy, false);
-  if (F.flame >= 9) {
-    fireBedEvening(Z, fx, fy);
-  } else {
-    R('rgba(4,4,12,0.35)', fx - 12, fy + 1, 25, 2);
-    R('#2A1810', fx - 8, fy - 1, 17, 2);
-    logLine(fx - 8, fy - 1, fx + 2, fy - 3);
-    logLine(fx + 8, fy - 1, fx - 2, fy - 3);
-  }
-  if (F.flame === 0) embers(fx, fy, frame, true);
-  else {
-    embers(fx, fy, frame, false);
-    flame(fx, fy - 3, F.flame + (frame % 8 < 4 ? 1 : 0), F.wid, frame);
-  }
-  stoneRing(Z, fx, fy, true);
-  if (pose === 'situp') paintSitUp(Z, fx, fy, frame);
-  else if (pose === 'pack') paintPacker(Z, fx, fy, frame);
-  else if (pose === 'crouch') paintFireStarter(Z, fx, fy, frame);
-  else if (pose === 'eat') paintEater(Z, fx, fy, frame);
-  else paintSleeper(fx, fy, frame);
-  if (pose === 'sleep') R('rgba(20,30,80,0.14)', fx + 12, fy - 12, 40, 15);
-  if (pose === 'eat' || pose === 'crouch') R(`rgba(255,160,70,${0.1 + flick})`, fx + 10, fy - 14, 5, 14);
-  if (F.smoke === 'night') steamSmoke(fx, fy, frame, true);
-  else if (F.smoke === 'thin') thinSmoke(fx, fy, frame);
-  if (F.sparks) sparks(fx, fy - 3, frame, true);
-}
-
-// ---------- 人物の煙（最後の記録から9分間） ----------
-const SMOKE_MS = 540000;
-// (ox, oy) は口元。hgt は筋の高さ。smoke は経過ミリ秒。
-function breathSmoke(col, frame, smoke, ox, oy, hgt, dir = 1) {
-  const rem = SMOKE_MS - smoke;
-  const f = clampN(rem / 60000, 0, 1); // 最後の1分でゆっくり消える
-  const g = 1 - 0.3 * clampN(smoke / SMOKE_MS, 0, 1); // 9分かけて少しずつ薄く
-  const n = Math.round(14 * g * f);
-  const big = hgt > 12;
-  const amp = big ? 2.2 : 1.0;
-  const drift = big ? 5 : 1.5;
-  const life = 0.5 + 0.5 * g * f;
-  if (n > 0) {
-    // つながった細い筋（ゆらゆら揺れながら昇る）。ところどころ途切れて、たなびいて見える。
-    for (let strand = 0; strand < (big ? 2 : 1); strand++) {
-      const ph = strand * 2.1;
-      const base = (big ? 0.72 : 0.6) * (strand ? 0.55 : 1);
-      for (let k = 1; k <= hgt; k++) {
-        const p = k / hgt;
-        const gap = Math.sin(p * 9 - frame * 0.45 + ph * 3);
-        if (gap > 0.72) continue;
-        const x = ox + dir * drift * p * p + Math.sin(p * 4.5 - frame * 0.3 + ph) * amp * (0.15 + p);
-        const y = oy - k;
-        const a = base * Math.pow(1 - p, 1.1) * life * (p < 0.06 ? p / 0.06 : 1);
-        if (a < 0.03) continue;
-        R(rgba(col, a), x, y, p < 0.35 && big ? 2 : 1, 1); // 口元に近いところは2ドット幅
+    const top = ry[x];
+    if (top >= h) continue;
+    const ly = lip(x);
+    fillR(ctx, P.ol, x, top - 1, 1, 1);
+    fillR(ctx, P.rim, x, top, 1, 1);
+    for (let y = top + 1; y < h; y++) {
+      if (y < ly && x >= w * 0.47 && x <= w * 0.88) {
+        const n = vn2(x / 6, y / 2.5, 9);
+        let c = n > 0.58 ? P.soilHi : P.soil;
+        if (y < top + 4) c = mix(c, P.dk, 0.35);
+        fillR(ctx, c, x, y);
+      } else if (y === ly && x >= w * 0.45) {
+        fillR(ctx, P.lit, x, y);
+      } else {
+        const bandIdx = Math.floor((y - top + vnoise(x / 9, 51) * 4) / 9);
+        const shade = vn2(x / 11, y / 7, 33);
+        let c = P.base;
+        if (y < top + 5 || (y > ly && y < ly + 4 && x >= w * 0.45)) c = P.top;
+        else if (shade > 0.64 && (bandIdx & 1) === 0) c = P.lit;
+        else if (shade < 0.36 || y > h * 0.93) c = P.dk;
+        if (((y - top + Math.round(vnoise(x / 7, 61) * 2)) % 9) === 0 && x > w * 0.37) c = P.ol;
+        fillR(ctx, c, x, y);
       }
     }
   }
-  if (big && n > 0) {
-    // 吐いた一息：約4秒に1回、小さなかたまりが昇りながら広がって消える
-    const q = frame % 40;
-    if (q < 18) {
-      const t = q / 18;
-      const a = 0.75 * (1 - t) * life;
-      const pw = 3 + Math.round(t * 3);
-      const ph2 = 2 + Math.round(t * 1.5);
-      const px = ox + dir * (2 + t * 6) - (dir < 0 ? pw : 0);
-      const py = oy - 2 - t * hgt * 0.55;
-      R(rgba(col, a), px, py, pw, ph2);
-      R(rgba(col, a * 0.6), px + 1, py - 1, pw - 2, 1);
+
+  // 岩肌の縦クラック
+  const rnd = mulberry32(404);
+  for (let i = 0; i < 14; i++) {
+    let x = Math.round(w * (0.36 + rnd() * 0.62));
+    let y = Math.max(ry[clamp(x, 0, w - 1)] + 6, Math.round(h * (0.83 + rnd() * 0.14)));
+    const len = 6 + Math.floor(rnd() * 14);
+    for (let k = 0; k < len && y < h; k++) {
+      fillR(ctx, P.ol, x, y);
+      const hx = x + (B.dir < 0 ? 1 : -1);
+      if (hx >= 0 && hx < w) fillR(ctx, P.lit, hx, y);
+      y++;
+      if (rnd() < 0.25) x += rnd() < 0.5 ? -1 : 1;
+    }
+  }
+
+  // 脇を締める角岩
+  const drawBlockRock = (cx, cy, rw, rh) => {
+    for (let dy = -rh; dy <= rh; dy++) {
+      const f = Math.abs(dy) / rh;
+      const hw = Math.max(2, Math.round(rw * (1 - f * f * 0.32)));
+      const y = cy + dy;
+      fillR(ctx, P.ol, cx - hw - 1, y, hw * 2 + 3, 1);
+      fillR(ctx, dy < -rh * 0.35 ? P.top : dy > rh * 0.35 ? P.dk : P.base, cx - hw, y, hw * 2 + 1, 1);
+      const lw = Math.max(2, Math.round(hw * 0.5));
+      if (dy < rh * 0.35) fillR(ctx, P.lit, B.dir < 0 ? cx - hw : cx + hw - lw + 1, y, lw, 1);
+    }
+    fillR(ctx, P.rim, cx - Math.round(rw * 0.7), cy - rh, Math.round(rw * 1.4), 1);
+  };
+  drawBlockRock(Math.round(w * 0.93), Math.round(h * 0.76), 13, 9);
+  drawBlockRock(Math.round(w * 0.86), Math.round(h * 0.785), 7, 5);
+  drawBlockRock(Math.round(w * 0.42), Math.round(h * 0.86), 9, 6);
+}
+
+// ---------- 動的背景：雲・星・流れ星・鷹・陽炎・草 ----------
+function drawCloud(ctx, x, y, rx, ry, cols, seed) {
+  const [shd, mid, hi] = cols;
+  const lobes = 4 + (seed % 3);
+  const layer = (dyOff, col, shrink) => {
+    for (let i = 0; i < lobes; i++) {
+      const t = lobes === 1 ? 0.5 : i / (lobes - 1);
+      const lx = x + Math.round((t - 0.5) * rx * 1.5);
+      const arch = Math.sin(t * Math.PI);
+      const lrx = Math.max(2, Math.round(rx * (0.28 + 0.24 * arch) - shrink));
+      const lry = Math.max(1, Math.round(ry * (0.55 + 0.55 * arch) - shrink * 0.5));
+      const ly = y - Math.round(arch * ry * 0.55) + dyOff;
+      fillEllipse(ctx, lx, ly, lrx, lry, col);
+    }
+    fillR(ctx, col, x - Math.round(rx * 0.85) + shrink, y + dyOff, Math.max(2, Math.round(rx * 1.7) - shrink * 2), Math.max(1, Math.round(ry * 0.35)));
+  };
+  layer(1, shd, 0);
+  layer(0, mid, 1);
+  layer(-1, hi, 2);
+}
+
+function paintClouds(ctx, Z, frame) {
+  const { w, hz, B } = Z;
+  if (!B.clouds) return;
+  const span = w + 100;
+  const list = Z.near
+    ? [[0.18, 0.24, 24, 3, 0.04], [0.62, 0.16, 30, 4, 0.03], [0.88, 0.30, 20, 3, 0.05]]
+    : [[0.14, 0.20, 22, 6, 0.06], [0.52, 0.14, 28, 7, 0.04], [0.84, 0.26, 18, 5, 0.07]];
+  list.forEach(([fx, fy, rx, ry, sp], i) => {
+    const x = (((fx * span + frame * sp) % span) + span) % span - 50;
+    const y = Math.round(hz * (1 - fy));
+    drawCloud(ctx, Math.round(x), y, rx, ry, B.clouds, i * 7 + 3);
+  });
+}
+
+function paintStarsDyn(ctx, Z, frame) {
+  const { w, hz, B } = Z;
+  if (!B.stars) return;
+  for (const s of getStars(Z)) {
+    if (s.i % 5 !== 0) continue;
+    const ph = (frame + s.i * 19) % 64;
+    if (ph < 3) fillR(ctx, B.sky[0], s.x, s.y);
+    else if (ph >= 32 && ph < 36) {
+      fillR(ctx, '#FFFFFF', s.x, s.y);
+      if (s.b >= 1) {
+        fillR(ctx, '#A8C4F0', s.x - 1, s.y);
+        fillR(ctx, '#A8C4F0', s.x + 1, s.y);
+        fillR(ctx, '#A8C4F0', s.x, s.y - 1);
+        fillR(ctx, '#A8C4F0', s.x, s.y + 1);
+      }
+    }
+  }
+  // 夜更け・深夜の流れ星
+  if (B.stars >= 80) {
+    const cycle = frame % 150;
+    if (cycle < 10) {
+      const seed = Math.floor(frame / 150);
+      const sx = Math.round(w * (0.28 + hs(seed, 1) * 0.56)) - cycle * 3;
+      const sy = Math.round(hz * (0.12 + hs(seed, 2) * 0.32)) + cycle * 2;
+      fillR(ctx, '#FFFFFF', sx, sy, 2, 1);
+      fillR(ctx, '#B8D0FA', sx + 2, sy - 1, 2, 1);
+      fillR(ctx, '#5E7BB2', sx + 4, sy - 2, 2, 1);
     }
   }
 }
-function paintBreath(Z, frame, smoke) {
-  const { h, B, fx, fy } = Z;
-  const col = B.breath;
-  if (!Z.near) {
-    const yf = Math.round(h * 0.645);
-    const x = Math.round(Z.roadX(yf)) - 3;
-    breathSmoke(col, frame, smoke, x + 4, yf - 7, 10);
-  } else if (B.pose === 'cook' || B.pose === 'eat') {
-    breathSmoke(col, frame, smoke, fx + 12 + 4, fy - 26 + 9, 24, -1);
-  } else if (B.pose === 'crouch') {
-    breathSmoke(col, frame, smoke, fx + 10 + 4, fy - 24 + 9, 24, -1);
-  } else if (B.pose === 'pack') {
-    breathSmoke(col, frame, smoke, fx + 10 + 20, fy - 28 + 9, 24, 1);
-  } else if (B.pose === 'situp') {
-    breathSmoke(col, frame, smoke, fx + 12 + 3 + 4, fy + 3 - 24 + 9, 24, -1);
-  } else {
-    const br = Math.floor(frame / 12) % 4;
-    const u = br === 1 || br === 2 ? 1 : 0;
-    breathSmoke(col, frame, smoke, fx + 12 + 29, fy + 3 - 8 - u, 24);
+
+function paintBirds(ctx, Z, frame) {
+  const n = Z.B.birds || 0;
+  if (!n) return;
+  const col = Z.near ? Z.B.mesa[2] : '#3A2E2A';
+  const span = Z.w + 40;
+  for (let i = 0; i < n; i++) {
+    const x = Math.round((((i * 75 + frame * (0.26 + i * 0.08)) % span) + span) % span) - 20;
+    const y = Math.round(Z.hz * (0.34 + i * 0.16) + Math.sin(frame * 0.12 + i * 2) * 3);
+    const flap = Math.floor(frame / 4 + i * 2) % 3;
+    fillR(ctx, col, x, y, 2, 1);
+    if (flap === 0) {
+      fillR(ctx, col, x - 2, y - 1, 2, 1);
+      fillR(ctx, col, x + 2, y - 1, 2, 1);
+    } else if (flap === 1) {
+      fillR(ctx, col, x - 2, y, 2, 1);
+      fillR(ctx, col, x + 2, y, 2, 1);
+    } else {
+      fillR(ctx, col, x - 2, y + 1, 2, 1);
+      fillR(ctx, col, x + 2, y + 1, 2, 1);
+    }
   }
 }
 
-function paintDyn(Z, frame, smoke) {
-  paintHazeDyn(Z, frame);
-  if (Z.near) paintCamp(Z, frame);
-  else paintTraveler(Z, frame);
-  if (typeof smoke === 'number' && smoke >= 0 && smoke < SMOKE_MS) paintBreath(Z, frame, smoke);
+function paintShimmer(ctx, Z, frame) {
+  if (!Z.B.shimmer) return;
+  const col = Z.B.mist;
+  for (let i = 0; i < 10; i++) {
+    const x = Math.round(((hs(i, 7) * Z.w + Math.sin(frame * 0.35 + i) * 2.5) + Z.w) % Z.w);
+    const y = Z.hz + 2 + (i % 5) * 4;
+    if ((frame + i * 3) % 6 < 3) fillR(ctx, col, x, y, 3 + (i % 3) * 2, 1);
+  }
 }
 
-// ---------- キャッシュと公開関数 ----------
-const cache = new Map();
+function paintGrassTuft(ctx, x, y, cols, frame, seed) {
+  const sway = Math.sin(frame * 0.14 + seed) > 0.55 ? 1 : 0;
+  for (let i = -2; i <= 2; i++) {
+    const h = 3 + (Math.abs(i * 3 + seed) % 3);
+    fillR(ctx, (i & 1) === 0 ? cols[0] : cols[1], x + i, y - h + 1, 1, h);
+    fillR(ctx, cols[0], x + i + sway, y - h, 1, 1);
+  }
+}
+
+// ---------- 地面固定スプライト（全行等幅） ----------
+// バックパック (9x10)
+const PACK_SPR = [
+  '.TTTTTTT.',
+  'TRRRRRRRT',
+  'rRrKKKrRr',
+  '.KgggggK.',
+  '.KKKKKKK.',
+  '.KkkKKkK.',
+  '.KgggggK.',
+  '.KKKKKKk.',
+  '.Kkkkkkk.',
+  '.kkkkkkk.',
+];
+
+// 巻いた寝袋 (12x5)
+const BEDROLL_SPR = [
+  '.TTTTTTTTTT.',
+  'TRRgRRRRgRRT',
+  'TRRgRRRRgRrr',
+  'rRRgRRRRgRrr',
+  '.rrrrrrrrrr.',
+];
+
+// 薪の束 (12x5)
+const WOOD_PILE_SPR = [
+  '..WWgWWWWg..',
+  '.WwwgWwwwgw.',
+  'WWWWgWWWWgWw',
+  'Wwwwgwwwwgww',
+  '.wwwwwwwwww.',
+];
+
+function drawStaticProp(ctx, rows, x, y, rimOpt) {
+  propBuf.clear();
+  propBuf.stamp(rows, 1, 1, CP, false);
+  propBuf.flush(ctx, x - 1, y - 1, rimOpt);
+}
+
+// ---------- 荒野の旅人（後ろ姿 9x13、全行9文字） ----------
+const TRAVELER_TOP = [
+  '...HHH...',
+  '.bbHHHbb.',
+  'bHHHHHHHb',
+  '..hSSSh..',
+  '..QQQQq..',
+  '.TRKKKRT.',
+  '.TRKgKRT.',
+  '.TRKKKRT.',
+  '.rRkkkRr.',
+  '..yyyyy..',
+];
+const TRAVELER_LEGS = [
+  ['..NN.NN..', '..N...n..', '.BB...BB.'],
+  ['..NN.NN..', '..NN.NN..', '..BB.BB..'],
+  ['..NN.NN..', '..n...N..', '.BB...BB.'],
+  ['..NN.NN..', '..NN.NN..', '..BB.BB..'],
+];
+
+function paintTraveler(ctx, Z, frame) {
+  const yf = Math.round(Z.h * 0.675);
+  const x = Math.round(Z.roadX(yf)) - 4;
+  const step = Math.floor(frame / 3) % 4;
+  const bob = (step & 1) === 1 ? -1 : 0;
+
+  // 時間帯に応じた地面の影
+  const [cd, cl] = Z.B.cast;
+  const shCol = mix(Z.B.road[1], '#2A1812', 0.46);
+  if (cd === 0) {
+    fillEllipse(ctx, x + 4, yf, 4, 1, shCol);
+  } else {
+    const sx = cd > 0 ? x + 4 : x + 4 - cl;
+    fillR(ctx, shCol, sx, yf, cl, 2);
+    fillR(ctx, shCol, cd > 0 ? sx + 2 : sx, yf - 1, Math.max(2, cl - 3), 1);
+  }
+
+  charBuf.clear();
+  charBuf.stamp(TRAVELER_TOP, 2, 1, CP, false);
+  charBuf.stamp(TRAVELER_LEGS[step], 2, 11, CP, false);
+  // 風で1px揺れるバンダナの端
+  const tailX = (Math.floor(frame / 5) & 1) === 0 ? 8 : 9;
+  charBuf.put(tailX, 5, CP.Q);
+  charBuf.put(tailX, 6, CP.q);
+  charBuf.flush(ctx, x - 2, yf - 14 + bob, { outline: Z.B.outline, rim: null });
+
+  // 足元の小さな砂埃
+  const q = frame % 12;
+  if (q < 5) {
+    const dx = (Math.floor(frame / 12) & 1) === 0 ? 1 : 7;
+    fillR(ctx, Z.B.road[0], x + dx + (q > 2 ? 1 : 0), yf - Math.floor(q * 0.35), q < 3 ? 2 : 1, 1);
+  }
+}
+
+// ---------- キャンプの人物ベース（全行等幅・腕は別に関節描画して統合） ----------
+// 座り姿勢（cook / eat 用、16x22、左向き）
+const SEAT_BODY = [
+  '......hhhh......', // 0
+  '.....hHHHHh.....', // 1
+  '....hHHHHHHh....', // 2
+  '..bbHHHHHHHHbb..', // 3
+  '....hSSSSsh.....', // 4 (口元は x=5, y=6 付近)
+  '....hSSSSsh.....', // 5
+  '.....SSssQQq....', // 6
+  '.....sQQQQQq....', // 7
+  '......rQQRRR....', // 8
+  '.....TRRRRRRr...', // 9
+  '.....TRRRRRRRr..', // 10
+  '....TRRRRRRRRR..', // 11 (肩関節: x=10, y=11)
+  '....TRRRRRRRRR..', // 12
+  '....RRRRRRRRRr..', // 13
+  '....rRRRRRRRRr..', // 14
+  '....yyyyyyyyyr..', // 15
+  '..LLNNNNNNRRr...', // 16
+  '.LNNNNNNNNNNn...', // 17
+  '.NNNnnNNNNNN....', // 18
+  '.NNN....NNNN....', // 19
+  '.NNn....nNNn....', // 20
+  'vBBB....vBBB....', // 21 (ブーツ底 y=21)
+];
+
+// しゃがみ姿勢（dusk 火おこし用、16x19、左向き）
+const CROUCH_BODY = [
+  '.....hhhh.......', // 0
+  '....hHHHHh......', // 1
+  '...hHHHHHHh.....', // 2
+  '.bbHHHHHHHHbb...', // 3
+  '...hSSSSsh......', // 4
+  '...hSSSSsh......', // 5
+  '....SSssQQq.....', // 6
+  '....sQQQQQq.....', // 7
+  '.....rRRRRRr....', // 8
+  '....TRRRRRRRr...', // 9
+  '...TRRRRRRRRRr..', // 10 (肩関節: x=9, y=10)
+  '...TRRRRRRRRRr..', // 11
+  '...RRRRRRRRRrr..', // 12
+  '...yyyyyyyyyrr..', // 13
+  '.LLNNNNNNNRRr...', // 14
+  '.NNNNNNNNNNn....', // 15
+  '.NNN....NNNN....', // 16
+  '.NNn....nNNn....', // 17
+  'vBBB....vBBBB...', // 18 (ブーツ底 y=18)
+];
+
+// 立ち姿勢（early 片づけ用、14x23、左向き定義→右向き反転して使用）
+const STAND_BODY = [
+  '.....hhhh.....', // 0
+  '....hHHHHh....', // 1
+  '...hHHHHHHh...', // 2
+  '.bbHHHHHHHHbb.', // 3
+  '...hSSSSsh....', // 4
+  '...hSSSSsh....', // 5
+  '....SSssQQq...', // 6
+  '....sQQQQq....', // 7
+  '....rRRRRRr...', // 8
+  '...TRRRRRRR...', // 9
+  '...TRRRRRRRr..', // 10 (肩関節: 反転前 x=8, y=10)
+  '...TRRRRRRRr..', // 11
+  '...RRRRRRRRr..', // 12
+  '...rRRRRRRRr..', // 13
+  '...yyyyyyyyr..', // 14
+  '....LNNNNNn...', // 15
+  '....LNNNNNn...', // 16
+  '....NNN.NNN...', // 17
+  '....NNN.NNn...', // 18
+  '....NNn.NNN...', // 19
+  '....NNN.NNn...', // 20
+  '...vBBB.vBB...', // 21
+  '...BBBB.BBB...', // 22 (ブーツ底 y=22)
+];
+
+// 寝起き上半身（dawn 用、14x14、左向き）
+const SITUP_TORSO = [
+  '.....hhhh.....', // 0
+  '....hHHHHh....', // 1
+  '...hHHHHHHh...', // 2
+  '.bbHHHHHHHHbb.', // 3
+  '...hSSSSsh....', // 4
+  '...hSSSSsh....', // 5
+  '....SSssQQq...', // 6
+  '....sQQQQQq...', // 7
+  '....rRRRRRr...', // 8
+  '...TRRRRRRRr..', // 9
+  '...TRRRRRRRr..', // 10 (肩関節: x=8, y=10)
+  '...RRRRRRRRr..', // 11
+  '...rRRRRRRrr..', // 12
+  '...yyyyyyyyr..', // 13
+];
+
+// ---------- 焚き火・三脚・鍋 ----------
+function clipToTerrace(ctx, Z) {
+  const { w, h, ry } = Z;
+  ctx.beginPath();
+  ctx.moveTo(0, h);
+  for (let x = 0; x < w; x++) ctx.lineTo(x, ry[x]);
+  ctx.lineTo(w, h);
+  ctx.closePath();
+  ctx.clip();
+}
+
+function paintStoneRing(ctx, fx, fy, pal, front) {
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const isF = Math.sin(a) >= 0;
+    if (isF !== front) continue;
+    const sx = Math.round(fx + Math.cos(a) * 11);
+    const sy = Math.round(fy + Math.sin(a) * 3.1);
+    fillR(ctx, pal.ol, sx - 2, sy - 1, 5, 4);
+    fillR(ctx, pal.dk, sx - 2, sy, 4, 2);
+    fillR(ctx, pal.lit, sx - 2, sy - 1, 4, 1);
+  }
+}
+
+function paintLogs(ctx, fx, fy) {
+  fillR(ctx, '#1A0E0A', fx - 7, fy - 1, 15, 3);
+  for (let i = 0; i <= 10; i++) {
+    const y = fy - 1 - Math.round(i * 0.24);
+    fillR(ctx, '#4C2E18', fx - 6 + i, y, 2, 2);
+    fillR(ctx, '#7A4C2B', fx - 6 + i, y, 1, 1);
+    fillR(ctx, '#4C2E18', fx + 6 - i, y, 2, 2);
+  }
+}
+
+function paintCampFlame(ctx, fx, fy, level, frame, boost = 0) {
+  const eCols = ['#7A1E10', '#C84316', '#F47D22', '#FFD04A'];
+  for (let i = -5; i <= 4; i += 2) {
+    const idx = (Math.floor(frame / 3) + Math.abs(i)) % (level === 0 ? 3 : 4);
+    fillR(ctx, eCols[idx], fx + i, fy - 2 - (Math.abs(i) < 3 ? 1 : 0), 2, 1);
+  }
+  if (level <= 0 && boost <= 0) return;
+
+  const hMax = (level === 1 ? 7 : level === 2 ? 11 : 14) + boost;
+  const wMax = level === 1 ? 5 : level === 2 ? 7 : 9;
+  const t = frame * 0.52;
+  const tongues = [
+    [-2, hMax * 0.66, wMax * 0.56, 0.0],
+    [2, hMax * 0.72, wMax * 0.56, 2.1],
+    [0, hMax, wMax * 0.86, 1.0],
+  ];
+  for (const [ox, th, tw, ph] of tongues) {
+    const curH = Math.max(3, Math.round(th + Math.sin(t + ph) * 1.5));
+    for (let y = 0; y < curH; y++) {
+      const p = y / curH;
+      const sway = Math.round(Math.sin(t * 1.15 - p * 3.0 + ph) * p * 2.1);
+      const hw = Math.max(1, Math.round(tw * 0.5 * Math.pow(1 - p, 0.85)));
+      const cx = fx + ox + sway;
+      fillR(ctx, '#C84316', cx - hw, fy - 2 - y, hw * 2, 1);
+      if (p < 0.78 && hw >= 2) fillR(ctx, '#F47D22', cx - hw + 1, fy - 2 - y, (hw - 1) * 2, 1);
+      if (p < 0.52) fillR(ctx, '#FFD04A', cx - Math.max(0, hw - 2), fy - 2 - y, Math.max(1, (hw - 2) * 2 + 1), 1);
+      if (p < 0.26 && (level >= 2 || boost > 0)) fillR(ctx, '#FFF7C8', cx, fy - 2 - y, 2, 1);
+    }
+    const tipP = ((frame + Math.round(ph * 5)) % 9) / 9;
+    if (tipP < 0.58) {
+      const tx = fx + ox + Math.round(Math.sin(t + ph) * 2);
+      const ty = fy - 3 - Math.round(th + tipP * 4.5);
+      fillR(ctx, tipP < 0.28 ? '#F47D22' : '#C84316', tx, ty, 1, 1);
+    }
+  }
+}
+
+function paintTripodBack(ctx, fx, fy) {
+  const top = fy - 28;
+  // 奥の脚と左右の脚
+  for (let i = 0; i <= 28; i++) {
+    const dx = Math.round((i / 28) * 10);
+    fillR(ctx, '#281810', fx + 1 - Math.round((i / 28) * 2), top + i, 1, 1);
+    fillR(ctx, '#2C1B12', fx - dx, top + i, 1, 1);
+    fillR(ctx, '#543722', fx + dx, top + i, 1, 1);
+  }
+  fillR(ctx, '#3E2616', fx - 1, top - 1, 3, 2);
+  // 鉄鎖
+  for (let i = 1; i <= 7; i++) fillR(ctx, (i & 1) ? '#9AA2AA' : '#586068', fx, top + i);
+  // 鍋の奥の縁と中身（シチュー）
+  fillR(ctx, '#181A1E', fx - 6, fy - 20, 13, 2);
+  fillR(ctx, '#B85620', fx - 5, fy - 19, 11, 1);
+  fillR(ctx, '#E88438', fx - 2, fy - 19, 5, 1);
+}
+
+function paintPotFront(ctx, fx, fy, flick) {
+  // 鍋の前壁と前縁（かき混ぜ棒より手前に描画して、棒が鍋の中に挿さって見えるようにする）
+  fillR(ctx, '#8A929C', fx - 6, fy - 19, 13, 1);
+  fillR(ctx, '#1A1C20', fx - 6, fy - 18, 13, 6);
+  fillR(ctx, '#464C54', fx - 5, fy - 18, 10, 5);
+  fillR(ctx, '#68707A', fx - 5, fy - 18, 2, 4);
+  fillR(ctx, '#262A30', fx + 1, fy - 17, 4, 4);
+  fillR(ctx, '#1A1C20', fx - 5, fy - 12, 11, 1);
+  // 下縁に焚き火の暖色ハイライト
+  fillR(ctx, flick > 0 ? '#FFA64A' : '#DC6E28', fx - 3, fy - 12, 7, 1);
+}
+
+function drawCrispLine(ctx, x0, y0, x1, y1, col) {
+  x0 = Math.round(x0);
+  y0 = Math.round(y0);
+  x1 = Math.round(x1);
+  y1 = Math.round(y1);
+  const dx = Math.abs(x1 - x0);
+  const dy = Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1;
+  const sy = y0 < y1 ? 1 : -1;
+  let err = dx - dy;
+  ctx.fillStyle = col;
+  while (true) {
+    ctx.fillRect(x0, y0, 1, 1);
+    if (x0 === x1 && y0 === y1) break;
+    const e2 = err * 2;
+    if (e2 > -dy) { err -= dy; x0 += sx; }
+    if (e2 < dx) { err += dx; y0 += sy; }
+  }
+}
+
+function paintClusterSmoke(ctx, fx, fy, frame, mode, col) {
+  const count = mode === 'cook' ? 8 : mode === 'camp' ? 5 : 4;
+  const span = mode === 'thin' ? 40 : 56;
+  for (let i = 0; i < count; i++) {
+    const p = ((frame * 0.5 + (i * span) / count) % span) / span;
+    const x = Math.round(fx - p * 14 + Math.sin(p * 5.8 + i * 2) * (1.4 + p * 2.8));
+    const y = Math.round(fy - p * span);
+    const r = mode === 'thin' ? 1 : Math.round(1 + p * 3);
+    drawDitherStamp(ctx, x, y, r, Math.max(1, r - 1), col, (1 - p) * (mode === 'cook' ? 0.65 : 0.42));
+  }
+  if (mode === 'cook') {
+    for (let i = 0; i < 4; i++) {
+      const p = ((frame * 0.75 + i * 6) % 24) / 24;
+      const x = Math.round(fx - 2 + Math.sin(p * 5 + i) * 1.4 - p * 3);
+      const y = Math.round(fy - 20 - p * 14);
+      if (bayer(x, y) < (1 - p) * 0.85) fillR(ctx, '#FFF6EC', x, y, p > 0.55 ? 2 : 1, 1);
+    }
+  }
+}
+
+function paintSparks(ctx, fx, fy, frame) {
+  for (let i = 0; i < 6; i++) {
+    const per = 48 + i * 9;
+    const ph = (frame + i * 17) % per;
+    if (ph > 22) continue;
+    const seed = Math.floor((frame + i * 17) / per);
+    const p = ph / 22;
+    const x = Math.round(fx + (hs(i, seed) - 0.5) * 9 - p * 6 + Math.sin(ph * 0.5 + i) * 2);
+    const y = Math.round(fy - 4 - ph * 1.1);
+    fillR(ctx, p < 0.35 ? '#FFE680' : p < 0.7 ? '#FFA038' : '#C84316', x, y);
+  }
+}
+
+// ---------- キャンプの6ポーズ描画（すべて SpriteBuffer で腕を統合） ----------
+
+// 1. sunset: 料理（三脚の鉄鍋を円を描くようにかき混ぜる）
+function paintPoseCook(ctx, fx, fy, frame, rimOpt, flick) {
+  const px = fx + 12;
+  const py = fy - 20; // ブーツ底 py + 21 = fy + 1
+  const bx = 6;       // バッファ内オフセット
+  const by = 4;
+
+  // 4フレームの円運動 [肘x, 肘y, 手x, 手y, 鍋口内dx]
+  const poses = [
+    [9, 14, 4, 12, 1],  // 手前・下
+    [8, 13, 2, 12, -2], // 奥・下
+    [8, 12, 3, 10, -1], // 奥・上
+    [9, 13, 5, 11, 2],  // 手前・上
+  ];
+  const [ex, ey, hx, hy, stirDx] = poses[Math.floor(frame / 4) % 4];
+  const handWorldX = px + hx;
+  const handWorldY = py + hy;
+
+  // 棒（鍋口の中心から手元を突き抜けて2px後ろまで。鍋の前壁より後ろに描く）
+  const tipX = fx + stirDx;
+  const tipY = fy - 18;
+  const backX = handWorldX + 2;
+  const backY = handWorldY + 1;
+  drawCrispLine(ctx, tipX, tipY, backX, backY, CP.W);
+  drawCrispLine(ctx, tipX, tipY + 1, handWorldX - 1, handWorldY, CP.w);
+
+  // 鍋の前壁を手前にかぶせる
+  paintPotFront(ctx, fx, fy, flick);
+
+  // 人物本体＋腕を同一バッファに合成
+  charBuf.clear();
+  charBuf.stamp(SEAT_BODY, bx, by, CP, false);
+  // 肩のポンチョ境界の暗いスリット
+  charBuf.put(bx + 10, by + 10, CP.f);
+  charBuf.put(bx + 11, by + 11, CP.f);
+  // 上腕（固定肩 10,11 → 肘 ex,ey）
+  charBuf.armSeg(bx + 10, by + 11, bx + ex, by + ey, CP.A, CP.C, CP.c, CP.f, false);
+  // 前腕（肘 ex,ey → 手 hx,hy）
+  charBuf.armSeg(bx + ex, by + ey, bx + hx, by + hy, CP.A, CP.C, CP.c, CP.f, false);
+  // 肘の濃い折り目
+  charBuf.put(bx + ex, by + ey + 1, CP.c);
+  // 手首の袖口と握った手（棒を握る肌）
+  charBuf.put(bx + hx + 1, by + hy, CP.c);
+  charBuf.rect(bx + hx - 1, by + hy, 2, 2, CP.S);
+  charBuf.put(bx + hx - 1, by + hy + 1, CP.s);
+
+  charBuf.flush(ctx, px - bx, py - by, rimOpt);
+}
+
+// 2. night: 食事（マグカップをゆったり口元へ運ぶ）
+function paintPoseEat(ctx, fx, fy, frame, rimOpt) {
+  const px = fx + 12;
+  const py = fy - 20;
+  const bx = 6;
+  const by = 4;
+
+  // 6段階 [肘x, 肘y, 手x, 手y, マグ状態: 0=待機, 1=持ち上げ, 2=飲む]
+  const seq = [
+    [10, 15, 5, 14, 0],
+    [10, 15, 5, 14, 0],
+    [9, 14, 4, 11, 1],
+    [8, 12, 4, 7, 2],
+    [8, 12, 4, 7, 2],
+    [9, 14, 4, 11, 1],
+  ];
+  const step = Math.floor(frame / 7) % seq.length;
+  const [ex, ey, hx, hy, mode] = seq[step];
+
+  charBuf.clear();
+  charBuf.stamp(SEAT_BODY, bx, by, CP, false);
+  charBuf.put(bx + 10, by + 10, CP.f);
+  charBuf.put(bx + 11, by + 11, CP.f);
+  charBuf.armSeg(bx + 10, by + 11, bx + ex, by + ey, CP.A, CP.C, CP.c, CP.f, false);
+  charBuf.armSeg(bx + ex, by + ey, bx + hx, by + hy, CP.A, CP.C, CP.c, CP.f, false);
+  charBuf.put(bx + ex, by + ey + 1, CP.c);
+
+  // マグカップ（手前に描いて一体化）
+  if (mode === 2) {
+    // 口元に傾けた状態
+    const mx = bx + hx - 2;
+    const my = by + hy - 2;
+    charBuf.rect(mx, my, 3, 3, CP.M);
+    charBuf.put(mx, my + 1, CP.m);
+    charBuf.put(mx, my + 2, CP.e);
+    charBuf.put(mx + 1, my + 2, CP.m);
+  } else {
+    const mx = bx + hx - 3;
+    const my = by + hy - 1;
+    charBuf.rect(mx, my, 4, 3, CP.M);
+    charBuf.put(mx + 1, my, CP.u);
+    charBuf.put(mx + 2, my, CP.u);
+    charBuf.rect(mx, my + 2, 4, 1, CP.e);
+    charBuf.put(mx + 3, my + 1, CP.m);
+  }
+  // 取っ手を握る指
+  charBuf.rect(bx + hx, by + hy, 2, 2, CP.S);
+  charBuf.put(bx + hx, by + hy + 1, CP.s);
+
+  charBuf.flush(ctx, px - bx, py - by, rimOpt);
+
+  // 待機中はマグから小さな湯気
+  if (mode === 0) {
+    const sp = frame % 18;
+    if (sp < 12) {
+      const sy = py + hy - 2 - Math.floor(sp * 0.45);
+      const sx = px + hx - 2 + (sp > 6 ? -1 : 0);
+      fillR(ctx, '#EAE8F4', sx, sy, 1, 1);
+    }
+  }
+}
+
+// 3. dusk: 火おこし（しゃがんで枝で熾火をつつき、ときどき息を吹きかける）
+function paintPoseCrouch(ctx, fx, fy, frame, rimOpt) {
+  const px = fx + 11;
+  const py = fy - 17; // ブーツ底 py + 18 = fy + 1
+  const bx = 7;
+  const by = 4;
+
+  const ph = frame % 44;
+  const blowing = ph >= 30 && ph < 40;
+  const leanX = blowing ? -1 : 0;
+
+  // 4フレームのつつきモーション [肘x, 肘y, 手x, 手y]
+  const poses = [
+    [9, 13, 4, 14],
+    [8, 13, 2, 14],
+    [9, 12, 3, 13],
+    [10, 13, 5, 14],
+  ];
+  const [ex, ey, hx, hy] = blowing ? [8, 13, 3, 14] : poses[Math.floor(frame / 5) % 4];
+
+  charBuf.clear();
+  charBuf.stamp(CROUCH_BODY, bx + leanX, by, CP, false);
+  // 枝（手から焚き火へ）
+  charBuf.pxLine(bx + leanX + hx - 1, by + hy + 1, bx + leanX + hx - 6, by + hy + 2, CP.W);
+  charBuf.put(bx + leanX + hx - 5, by + hy + 3, CP.w);
+  // 腕（固定肩 9,10 → 肘 → 手）
+  charBuf.put(bx + leanX + 9, by + 9, CP.f);
+  charBuf.armSeg(bx + leanX + 9, by + 10, bx + leanX + ex, by + ey, CP.A, CP.C, CP.c, CP.f, false);
+  charBuf.armSeg(bx + leanX + ex, by + ey, bx + leanX + hx, by + hy, CP.A, CP.C, CP.c, CP.f, false);
+  charBuf.put(bx + leanX + ex, by + ey + 1, CP.c);
+  charBuf.rect(bx + leanX + hx - 1, by + hy, 2, 2, CP.S);
+  charBuf.put(bx + leanX + hx - 1, by + hy + 1, CP.s);
+
+  charBuf.flush(ctx, px - bx, py - by, rimOpt);
+
+  // 息を吹きかける小さな粒子
+  if (blowing) {
+    const bp = ph - 30;
+    const ox = px + leanX + 3;
+    const oy = py + 7;
+    if (bp < 8) fillR(ctx, '#FFECD8', ox - bp, oy + Math.round(bp * 0.9), 1, 1);
+    if (bp >= 2 && bp < 10) fillR(ctx, '#FFD8B0', ox - (bp - 2) - 1, oy + Math.round((bp - 2) * 0.95), 2, 1);
+  }
+  return blowing;
+}
+
+// 4. early: 野営の片づけ（右向きでバックパックの寝袋ロールを紐で締める）
+function paintPosePack(ctx, fx, fy, frame, rimOpt) {
+  const px = fx + 12;
+  const py = fy - 21; // ブーツ底 py + 22 = fy + 1
+  const bx = 6;
+  const by = 4;
+
+  // 地面固定のバックパック＋上に載せた寝袋ロール
+  const packX = fx + 29;
+  drawStaticProp(ctx, PACK_SPR, packX, fy - 8, rimOpt);
+  drawStaticProp(ctx, BEDROLL_SPR, packX - 2, fy - 12, rimOpt);
+
+  // 4フレームの紐締めループ（右向き座標系：肩は x=5, y=10）
+  // [肘x, 肘y, 手x, 手y, 紐テンション]
+  const poses = [
+    [9, 12, 14, 11, 0], // 手を伸ばす
+    [6, 13, 11, 11, 1], // 後ろへ引く
+    [5, 13, 10, 11, 1], // 張り維持
+    [8, 12, 13, 11, 0], // 戻す
+  ];
+  const [ex, ey, hx, hy, taut] = poses[Math.floor(frame / 5) % 4];
+
+  charBuf.clear();
+  charBuf.stamp(STAND_BODY, bx, by, CP, true); // 右向き反転
+  // 引いている革紐（パック側のロールから手へ）
+  charBuf.pxLine(bx + hx + 1, by + hy, bx + 16, by + 11, CP.g);
+  if (taut) charBuf.put(bx + hx - 2, by + hy + 1, CP.g);
+  // 肩境界の折り目
+  charBuf.put(bx + 5, by + 9, CP.f);
+  charBuf.put(bx + 4, by + 10, CP.f);
+  // 上腕・前腕（肩 5,10 → 肘 → 手）
+  charBuf.armSeg(bx + 5, by + 10, bx + ex, by + ey, CP.A, CP.C, CP.c, CP.f, true);
+  charBuf.armSeg(bx + ex, by + ey, bx + hx, by + hy, CP.A, CP.C, CP.c, CP.f, true);
+  charBuf.put(bx + ex, by + ey + 1, CP.c);
+  // 手
+  charBuf.rect(bx + hx, by + hy, 2, 2, CP.S);
+  charBuf.put(bx + hx, by + hy + 1, CP.s);
+
+  charBuf.flush(ctx, px - bx, py - by, rimOpt);
+}
+
+// 5. dawn: 起床（固定寝袋・ブーツ・枕の中で上半身を起こし、ときどき大きく伸びをする）
+function paintPoseSitUp(ctx, fx, fy, frame, rimOpt) {
+  // 地面固定のバックパック枕
+  drawStaticProp(ctx, PACK_SPR, fx + 32, fy - 8, rimOpt);
+
+  // 50フレーム周期の伸びモーション
+  const ph = frame % 50;
+  let state = 0; // 0: 待機, 1: 上げ始め, 2: 中間, 3: 最大伸び
+  if (ph >= 18 && ph < 22) state = 1;
+  else if (ph >= 22 && ph < 26) state = 2;
+  else if (ph >= 26 && ph < 36) state = 3;
+  else if (ph >= 36 && ph < 40) state = 2;
+  else if (ph >= 40 && ph < 44) state = 1;
+
+  const px = fx + 18;
+  const py = fy - 18;
+  const bx = 9;
+  const by = 8;
+
+  charBuf.clear();
+  // 奥の腕（伸びのとき頭後ろから斜め左上へ出して立体感を表現）
+  if (state === 2) {
+    charBuf.armSeg(bx + 5, by + 9, bx + 2, by + 5, CP.a, CP.a, CP.d, null, false);
+    charBuf.put(bx + 1, by + 4, CP.s);
+  } else if (state === 3) {
+    charBuf.armSeg(bx + 5, by + 8, bx + 1, by + 3, CP.a, CP.a, CP.d, null, false);
+    charBuf.armSeg(bx + 1, by + 3, bx - 2, by - 2, CP.a, CP.a, CP.d, null, false);
+    charBuf.rect(bx - 3, by - 3, 2, 2, CP.s);
+  }
+
+  // 上半身本体（位置は寝袋の口にしっかり固定）
+  charBuf.stamp(SITUP_TORSO, bx, by, CP, false);
+
+  // 手前の腕（肩関節 bx+8, by+10 固定）
+  charBuf.put(bx + 8, by + 9, CP.f);
+  if (state === 0) {
+    // 待機：寝袋の上に手を置いてくつろぐ
+    charBuf.armSeg(bx + 8, by + 10, bx + 7, by + 13, CP.A, CP.C, CP.c, CP.f, false);
+    charBuf.armSeg(bx + 7, by + 13, bx + 3, by + 13, CP.A, CP.C, CP.c, CP.f, false);
+    charBuf.rect(bx + 1, by + 13, 2, 2, CP.S);
+    charBuf.put(bx + 1, by + 14, CP.s);
+  } else if (state === 1) {
+    // 上げ始め
+    charBuf.armSeg(bx + 8, by + 10, bx + 6, by + 11, CP.A, CP.C, CP.c, CP.f, false);
+    charBuf.armSeg(bx + 6, by + 11, bx + 2, by + 8, CP.A, CP.C, CP.c, CP.f, false);
+    charBuf.rect(bx + 1, by + 7, 2, 2, CP.S);
+  } else if (state === 2) {
+    // 中間
+    charBuf.armSeg(bx + 8, by + 10, bx + 5, by + 7, CP.A, CP.C, CP.c, CP.f, false);
+    charBuf.armSeg(bx + 5, by + 7, bx + 2, by + 3, CP.A, CP.C, CP.c, CP.f, false);
+    charBuf.rect(bx + 1, by + 2, 2, 2, CP.S);
+  } else {
+    // 最大伸び
+    charBuf.armSeg(bx + 8, by + 9, bx + 5, by + 4, CP.A, CP.C, CP.c, CP.f, false);
+    charBuf.armSeg(bx + 5, by + 4, bx + 1, by - 2, CP.A, CP.C, CP.c, CP.f, false);
+    charBuf.rect(bx, by - 3, 2, 2, CP.S);
+    charBuf.put(bx, by - 2, CP.s);
+  }
+
+  charBuf.flush(ctx, px - bx, py - by, rimOpt);
+
+  // 地面完全固定の寝袋（下半身）＋左向きブーツ
+  sleepBuf.clear();
+  // 左のブーツ（不動）
+  sleepBuf.rect(2, 6, 4, 4, CP.B);
+  sleepBuf.rect(2, 6, 4, 1, CP.v);
+  sleepBuf.rect(1, 9, 5, 1, CP.k);
+  // 寝袋本体（不動）
+  sleepBuf.rect(6, 3, 21, 7, CP.R);
+  sleepBuf.rect(7, 2, 19, 1, CP.T);
+  sleepBuf.rect(6, 8, 21, 2, CP.r);
+  sleepBuf.rect(12, 3, 1, 6, CP.r);
+  sleepBuf.rect(19, 3, 1, 6, CP.r);
+  sleepBuf.rect(7, 3, 4, 1, CP.T);
+  sleepBuf.rect(14, 3, 4, 1, CP.T);
+  sleepBuf.rect(6, 7, 21, 1, CP.y);
+  sleepBuf.flush(ctx, fx + 9, fy - 8, rimOpt);
+}
+
+// 6. late / midnight: 就寝（胸の中央輪郭だけが1px静かに呼吸。帽子・ブーツ・枕は100%不動）
+function paintPoseSleep(ctx, fx, fy, frame, rimOpt) {
+  // 地面完全固定のバックパック枕
+  drawStaticProp(ctx, PACK_SPR, fx + 31, fy - 8, rimOpt);
+
+  const breathUp = Math.floor(frame / 16) % 2 === 1 ? 1 : 0; // 約3.2秒周期
+
+  sleepBuf.clear();
+  // ブーツ（完全固定）
+  sleepBuf.rect(2, 8, 4, 4, CP.B);
+  sleepBuf.rect(2, 8, 4, 1, CP.v);
+  sleepBuf.rect(1, 11, 5, 1, CP.k);
+
+  // 寝袋ベース（完全固定）
+  sleepBuf.rect(6, 5, 20, 7, CP.R);
+  sleepBuf.rect(6, 10, 20, 2, CP.r);
+  sleepBuf.rect(12, 5, 1, 6, CP.r);
+  sleepBuf.rect(19, 5, 1, 6, CP.r);
+  sleepBuf.rect(7, 4, 18, 1, CP.R);
+  sleepBuf.rect(7, 5, 4, 1, CP.T);
+  sleepBuf.rect(20, 5, 4, 1, CP.T);
+
+  // 胸・腹の中央上部（幅10px）だけが呼吸で1px上下
+  const chestY = 4 - breathUp;
+  sleepBuf.rect(12, chestY, 10, 1 + breathUp, CP.R);
+  sleepBuf.rect(13, chestY, 8, 1, CP.T);
+  if (breathUp) sleepBuf.put(16, chestY + 1, CP.r);
+
+  // 肩の茶色い袖・顔（完全固定）
+  sleepBuf.rect(24, 5, 4, 6, CP.C);
+  sleepBuf.rect(24, 5, 4, 1, CP.A);
+  sleepBuf.rect(24, 9, 4, 2, CP.c);
+  sleepBuf.rect(27, 6, 3, 3, CP.S);
+  sleepBuf.put(29, 8, CP.s);
+
+  // 顔にのせた傾きカウボーイハット（完全固定）
+  sleepBuf.rect(23, 4, 9, 1, CP.b);
+  sleepBuf.rect(24, 3, 7, 1, CP.H);
+  sleepBuf.rect(25, 1, 5, 2, CP.h);
+  sleepBuf.rect(26, 1, 3, 1, CP.H);
+
+  sleepBuf.flush(ctx, fx + 7, fy - 10, rimOpt);
+}
+
+// ---------- キャンプシーン全体 ----------
+function paintCamp(ctx, Z, frame) {
+  const { fx, fy, B, w, h } = Z;
+  const F = B.fire;
+  const blowing = B.pose === 'crouch' && (frame % 44 >= 30 && frame % 44 < 40);
+  const flick = Math.sin(frame * 0.85) * 0.08 + Math.sin(frame * 1.65) * 0.05 + (blowing ? 0.1 : 0);
+  const glowStr = Math.max(0, F.glow * 0.52 + flick);
+
+  // 岩棚に揺れる草
+  for (const [gx, gy, s] of [[0.49, 0.835, 1], [0.63, 0.832, 3], [0.79, 0.83, 5], [0.83, 0.745, 7], [0.46, 0.91, 9]]) {
+    paintGrassTuft(ctx, Math.round(w * gx), Math.round(h * gy), B.hill.grass, frame, s);
+  }
+
+  // 焚き火の地面へのディザ照り返し（崖の稜線 ry 以下に厳密クリップして空へ漏らさない）
+  ctx.save();
+  clipToTerrace(ctx, Z);
+  drawDitherStamp(ctx, fx + 7, fy + 1, Math.round(32 * F.glow + 10), Math.round(10 * F.glow + 4), B.rimFire, glowStr);
+  if (F.level >= 2 || blowing) {
+    drawDitherStamp(ctx, fx + 3, fy, 16, 6, '#FFC65C', glowStr * 0.78);
+  }
+  ctx.restore();
+
+  const rimAmt = F.level === 0 ? 0.24 : clamp(0.46 + flick, 0.28, 0.7);
+  const rimOpt = { outline: B.outline, rim: B.rimFire, rimSide: -1, rimAmt };
+
+  // 地面固定のキャンプ装備
+  if (B.pose === 'cook' || B.pose === 'eat') {
+    drawStaticProp(ctx, PACK_SPR, fx + 35, fy - 8, rimOpt);
+    drawStaticProp(ctx, BEDROLL_SPR, fx + 30, fy, rimOpt);
+  } else if (B.pose === 'crouch') {
+    drawStaticProp(ctx, PACK_SPR, fx + 35, fy - 8, rimOpt);
+    drawStaticProp(ctx, WOOD_PILE_SPR, fx + 28, fy + 1, rimOpt);
+  }
+
+  // 奥の石 → 薪 → 炎
+  paintStoneRing(ctx, fx, fy, B.hill, false);
+  paintLogs(ctx, fx, fy);
+  paintCampFlame(ctx, fx, fy, F.level, frame, blowing ? 2 : 0);
+
+  // 人物（cook の場合は三脚・鍋の前壁と棒を正しい前後順で描画）
+  if (B.pose === 'cook') {
+    paintTripodBack(ctx, fx, fy);
+    paintPoseCook(ctx, fx, fy, frame, rimOpt, flick);
+  } else if (B.pose === 'eat') {
+    paintPoseEat(ctx, fx, fy, frame, rimOpt);
+  } else if (B.pose === 'crouch') {
+    paintPoseCrouch(ctx, fx, fy, frame, rimOpt);
+  } else if (B.pose === 'pack') {
+    paintPosePack(ctx, fx, fy, frame, rimOpt);
+  } else if (B.pose === 'situp') {
+    paintPoseSitUp(ctx, fx, fy, frame, rimOpt);
+  } else {
+    paintPoseSleep(ctx, fx, fy, frame, rimOpt);
+  }
+
+  // 手前の石
+  paintStoneRing(ctx, fx, fy, B.hill, true);
+
+  // 焚き火の煙・火の粉
+  const smokeCol = B.pose === 'cook' ? '#E4C8C4' : F.smoke === 'thin' ? '#B8B0CC' : '#7E8EB8';
+  paintClusterSmoke(ctx, fx, fy - (B.pose === 'cook' ? 13 : 6), frame, F.smoke, smokeCol);
+  if (F.sparks) paintSparks(ctx, fx, fy - 2, frame);
+}
+
+// ---------- 喫煙エフェクト（記録後9分間：口元の火種＋紫煙＋吐き出す煙） ----------
+const SMOKE_MS = 540000;
+function paintCigSmoke(ctx, Z, frame, smoke) {
+  const { h, B, fx, fy } = Z;
+  const fadeEnd = clamp((SMOKE_MS - smoke) / 60000, 0, 1);
+  const fadeLong = 1 - 0.3 * clamp(smoke / SMOKE_MS, 0, 1);
+  const life = fadeEnd * fadeLong;
+  if (life <= 0.02) return;
+
+  let ox, oy, dir = -1, tall = 26, suppressPuff = false;
+  if (!Z.near) {
+    const yf = Math.round(h * 0.675);
+    const bob = ((Math.floor(frame / 3) % 4) & 1) === 1 ? -1 : 0;
+    ox = Math.round(Z.roadX(yf)) - 3;
+    oy = yf - 11 + bob;
+    tall = 14;
+  } else if (B.pose === 'cook') {
+    ox = fx + 15;
+    oy = fy - 14;
+  } else if (B.pose === 'eat') {
+    const step = Math.floor(frame / 7) % 6;
+    if (step === 3 || step === 4) suppressPuff = true; // マグを口に当てている間は吐き出しを抑える
+    ox = fx + 15;
+    oy = fy - 14;
+  } else if (B.pose === 'crouch') {
+    const blowing = frame % 44 >= 30 && frame % 44 < 40;
+    ox = fx + 13 + (blowing ? -1 : 0);
+    oy = fy - 11;
+    if (blowing) suppressPuff = true;
+  } else if (B.pose === 'pack') {
+    ox = fx + 23;
+    oy = fy - 15;
+    dir = 1;
+  } else if (B.pose === 'situp') {
+    ox = fx + 20;
+    oy = fy - 12;
+  } else {
+    ox = fx + 36;
+    oy = fy - 3;
+    dir = 1;
+    tall = 22;
+  }
+
+  // 約4秒周期（40フレーム）で赤く強まる火種
+  const cyc = frame % 40;
+  const inhaling = !suppressPuff && cyc >= 2 && cyc <= 9;
+  fillR(ctx, inhaling ? '#FFB84D' : '#D93B18', ox, oy);
+  if (inhaling && Z.near) fillR(ctx, '#FF521B', ox + dir, oy);
+
+  // 常時ゆらゆら昇る細い紫煙
+  const col = B.breath;
+  for (let k = 1; k <= tall; k++) {
+    const p = k / tall;
+    if (Math.sin(p * 10 - frame * 0.4) > 0.68) continue;
+    const x = Math.round(ox + dir * p * p * 6 + Math.sin(p * 5.2 - frame * 0.28) * (0.6 + p * 2.2));
+    const y = oy - k;
+    const d = (1 - p) * 0.72 * life;
+    if (d > bayer(x, y)) fillR(ctx, col, x, y);
+  }
+
+  // 吸い込み後に吐き出すディザ煙クラウド
+  if (!suppressPuff && cyc >= 12 && cyc < 34) {
+    const t = (cyc - 12) / 22;
+    const px = Math.round(ox + dir * (2 + t * (Z.near ? 11 : 6)));
+    const py = Math.round(oy - 1 - t * (Z.near ? 14 : 8));
+    const rx = Math.round(1 + t * (Z.near ? 4.2 : 2.2));
+    const ry = Math.round(1 + t * (Z.near ? 2.4 : 1.4));
+    drawDitherStamp(ctx, px, py, rx, ry, col, (1 - t) * 0.85 * life);
+  }
+}
+
+// ---------- 静的レイヤーキャッシュ & 公開関数 ----------
+const layerCache = new Map();
 function getLayers(band, w, h) {
   if (typeof OffscreenCanvas === 'undefined') return null;
   const key = `${band}|${w}|${h}`;
-  let e = cache.get(key);
-  if (e) return e;
+  let entry = layerCache.get(key);
+  if (entry) return entry;
   try {
     const sky = new OffscreenCanvas(w, h);
     const land = new OffscreenCanvas(w, h);
-    const Z = geom(band, w, h);
-    G = sky.getContext('2d');
-    paintStaticSky(Z);
-    G = land.getContext('2d');
-    paintStaticLand(Z);
-    e = { sky, land, Z };
-  } catch (_) {
+    const Z = makeGeom(band, w, h);
+    paintSky(sky.getContext('2d'), Z);
+    if (Z.near) paintBasinAndHill(land.getContext('2d'), Z);
+    else paintDesert(land.getContext('2d'), Z);
+    entry = { sky, land, Z };
+  } catch {
     return null;
   }
-  if (cache.size >= 24) cache.clear();
-  cache.set(key, e);
-  return e;
+  if (layerCache.size >= 16) layerCache.clear();
+  layerCache.set(key, entry);
+  return entry;
 }
 
 export function drawScene(ctx, w, h, { band, frame, smoke } = {}) {
   if (!BANDS[band]) band = 'noon';
   frame = frame | 0;
   ctx.globalAlpha = 1;
+  ctx.imageSmoothingEnabled = false;
   const layers = getLayers(band, w, h);
   if (layers) {
     const Z = layers.Z;
     ctx.drawImage(layers.sky, 0, 0);
-    G = ctx;
-    paintStarsDyn(Z, frame);
-    paintCloudsDyn(Z, frame);
+    paintStarsDyn(ctx, Z, frame);
+    paintClouds(ctx, Z, frame);
+    paintBirds(ctx, Z, frame);
     ctx.drawImage(layers.land, 0, 0);
-    const m = Z.B.shimmer;
-    if (m) {
-      // 陽炎：遠景の帯が左右にずれる（m が大きいほど強く、帯も多い）
-      const sh = (frame >> 2) & 1;
-      ctx.drawImage(layers.land, 0, Z.hz - 2, w, 4, sh ? m : -m, Z.hz - 2, w, 4);
-      ctx.drawImage(layers.land, 0, Z.hz + 8, w, 3, sh ? -m : m, Z.hz + 8, w, 3);
-      if (m > 1) {
-        const sh2 = (frame >> 3) & 1;
-        ctx.drawImage(layers.land, 0, Z.hz + 3, w, 3, sh2 ? -m : m, Z.hz + 3, w, 3);
-        ctx.drawImage(layers.land, 0, Z.hz + 16, w, 3, sh2 ? m : -m, Z.hz + 16, w, 3);
-        ctx.drawImage(layers.land, 0, Z.hz + 28, w, 2, sh ? m : -m, Z.hz + 28, w, 2);
-      }
+    paintShimmer(ctx, Z, frame);
+    if (Z.near) paintCamp(ctx, Z, frame);
+    else paintTraveler(ctx, Z, frame);
+    if (typeof smoke === 'number' && smoke >= 0 && smoke < SMOKE_MS) {
+      paintCigSmoke(ctx, Z, frame, smoke);
     }
-    paintDyn(Z, frame, smoke);
   } else {
-    const Z = geom(band, w, h);
-    G = ctx;
-    paintStaticSky(Z);
-    paintStarsDyn(Z, frame);
-    paintCloudsDyn(Z, frame);
-    paintStaticLand(Z);
-    paintDyn(Z, frame, smoke);
+    const Z = makeGeom(band, w, h);
+    paintSky(ctx, Z);
+    paintStarsDyn(ctx, Z, frame);
+    paintClouds(ctx, Z, frame);
+    paintBirds(ctx, Z, frame);
+    if (Z.near) paintBasinAndHill(ctx, Z);
+    else paintDesert(ctx, Z);
+    paintShimmer(ctx, Z, frame);
+    if (Z.near) paintCamp(ctx, Z, frame);
+    else paintTraveler(ctx, Z, frame);
+    if (typeof smoke === 'number' && smoke >= 0 && smoke < SMOKE_MS) {
+      paintCigSmoke(ctx, Z, frame, smoke);
+    }
   }
 }
