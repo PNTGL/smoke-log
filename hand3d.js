@@ -415,186 +415,223 @@ function drawEagleFeather(g, len, wid, curve, ink, light) {
   g.lineJoin = 'round'; g.stroke(); g.restore();
 }
 
-// 箱の正面アート（アメリカンスピリット ターコイズ調・全面構成）
-function makeFrontTexture() {
+// 箱の正面アート（日本版アメリカンスピリット ターコイズの実物配置）
+// フリップトップの蓋と正面で1枚の絵がつながるよう、全面を描いてから上下に切り分ける
+let packFaceCanvas = null;
+function makePackFaceCanvas() {
+  if (packFaceCanvas) return packFaceCanvas;
   const W = 1024;
-  const H = Math.round((W * BHF) / BW);
+  const H = Math.round((W * BH) / BW); // 箱全体（蓋＋正面）の高さ
   const [c, g] = canvasOf(W, H);
-  const INK = '#121518';
+  const INK = '#101214';
   const CREAM = '#F3ECDC';
-  const TURQ = '#08A2D3';
-  const RED_TOP = '#E24127';
-  const RED_BOT = '#C72B1B';
+  const RED = '#D93A22';
+  const fontBase = '"Arial Narrow", "Helvetica Neue Condensed", "Arial Black", "Noto Sans JP", sans-serif';
+  const jpBase = '"Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", sans-serif';
+
   fillTurquoisePaper(g, W, H, 101);
-  const pad = 32;
-  g.strokeStyle = INK; g.lineWidth = 4;
-  g.strokeRect(pad, pad, W - pad * 2, H - pad * 2);
-  g.strokeStyle = 'rgba(243,236,220,0.52)'; g.lineWidth = 2;
-  g.strokeRect(pad + 9, pad + 9, W - (pad + 9) * 2, H - (pad + 9) * 2);
-  g.fillStyle = INK;
-  for (const [kx, ky] of [[pad + 9, pad + 9], [W - pad - 9, pad + 9], [pad + 9, H - pad - 9], [W - pad - 9, H - pad - 9]]) {
-    g.beginPath(); g.moveTo(kx, ky - 7); g.lineTo(kx + 7, ky);
-    g.lineTo(kx, ky + 7); g.lineTo(kx - 7, ky); g.closePath(); g.fill();
-  }
-  const fontBase = '"Arial Black", "Helvetica Neue", "Noto Sans JP", sans-serif';
-  g.fillStyle = 'rgba(130,224,248,0.45)';
-  drawArcText(g, 'NATURAL', W * 0.5, 84, W * 1.45, `900 46px ${fontBase}`, 11, 1.0);
-  g.fillStyle = INK;
-  drawArcText(g, 'NATURAL', W * 0.5, 81, W * 1.45, `900 46px ${fontBase}`, 11, 1.0);
-  g.fillStyle = 'rgba(130,224,248,0.45)';
-  drawArcText(g, 'AMERICAN SPIRIT', W * 0.5, 155, W * 1.38, `900 78px ${fontBase}`, 3, 0.80);
-  g.fillStyle = INK;
-  drawArcText(g, 'AMERICAN SPIRIT', W * 0.5, 151, W * 1.38, `900 78px ${fontBase}`, 3, 0.80);
-  g.fillStyle = INK;
-  g.fillRect(W * 0.14, 200, W * 0.31, 3);
-  g.fillRect(W * 0.55, 200, W * 0.31, 3);
-  g.fillStyle = RED_TOP; g.beginPath();
-  g.moveTo(W * 0.5, 192); g.lineTo(W * 0.5 + 11, 201.5);
-  g.lineTo(W * 0.5, 211); g.lineTo(W * 0.5 - 11, 201.5); g.closePath(); g.fill();
-  g.strokeStyle = INK; g.lineWidth = 2; g.stroke();
-  const cx = W * 0.50;
-  const cy = H * 0.458;
-  const sr = W * 0.282;
+
+  // 上部ロゴ（NATURAL は赤、AMERICAN / SPIRIT は黒の縦長文字）
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  const logo = (text, y, size, color, scaleX) => {
+    g.save();
+    g.translate(W * 0.5, y);
+    g.scale(scaleX, 1);
+    g.font = `900 ${size}px ${fontBase}`;
+    g.fillStyle = color;
+    g.fillText(text, 0, 0);
+    g.restore();
+  };
+  logo('N A T U R A L', H * 0.055, 74, RED, 0.92);
+  logo('AMERICAN', H * 0.125, 118, INK, 0.78);
+  logo('SPIRIT', H * 0.205, 150, INK, 0.82);
+
+  // 赤い太陽（右寄り、右端で切れる）
+  const cx = W * 0.685;
+  const cy = H * 0.385;
+  const sr = W * 0.235;
+  g.beginPath();
+  g.arc(cx, cy, sr, 0, TAU);
+  g.fillStyle = RED;
+  g.fill();
+
+  // 太陽の中の人物シルエット（左向きの横顔・羽根飾り・長いパイプ）
+  g.save();
+  g.beginPath();
+  g.arc(cx, cy, sr, 0, TAU);
+  g.clip();
+  g.translate(cx, cy);
   const u = sr / 100;
-  g.beginPath(); g.arc(cx, cy, sr + 10, 0, TAU);
-  g.strokeStyle = CREAM; g.lineWidth = 2.5; g.stroke();
-  g.beginPath(); g.arc(cx, cy, sr + 14, 0, TAU);
-  g.strokeStyle = INK; g.lineWidth = 3.5; g.stroke();
-  const sunGrad = g.createRadialGradient(cx - sr * 0.18, cy - sr * 0.22, sr * 0.08, cx, cy, sr);
-  sunGrad.addColorStop(0, '#EA4C2F'); sunGrad.addColorStop(0.62, RED_TOP); sunGrad.addColorStop(1, RED_BOT);
-  g.beginPath(); g.arc(cx, cy, sr, 0, TAU); g.fillStyle = sunGrad; g.fill();
-  g.save(); g.translate(cx, cy); g.scale(u, u);
-  for (let i = 0; i < 12; i++) {
-    const t = i / 11;
-    const ang = lerp(-126, 16, t) * (Math.PI / 180);
-    const bx = 5 + Math.cos(ang) * 35;
-    const by = -5 + Math.sin(ang) * 32;
-    const len = 56 + Math.sin(t * Math.PI) * 16;
-    g.save(); g.translate(bx, by); g.rotate(ang);
-    drawEagleFeather(g, len, 10.5, 4.0, INK, '#D7CDB8'); g.restore();
-  }
-  g.restore();
-  g.save(); g.beginPath(); g.arc(cx, cy, sr - 1, 0, TAU); g.clip();
-  g.translate(cx, cy); g.scale(u, u);
+  g.scale(u, u);
+  g.fillStyle = INK;
+  // 羽根飾り（後頭部から右下へ扇状に）
   for (let i = 0; i < 7; i++) {
     const t = i / 6;
-    const bx = lerp(24, 42, t); const by = lerp(10, 82, t);
-    const ang = lerp(20, 44, t) * (Math.PI / 180);
-    const len = lerp(60, 46, t);
-    g.save(); g.translate(bx, by); g.rotate(ang);
-    drawEagleFeather(g, len, 12.0, 5.2, INK, CREAM); g.restore();
+    const ang = lerp(-24, 58, t) * (Math.PI / 180);
+    g.save();
+    g.translate(16, -34);
+    g.rotate(ang);
+    g.beginPath();
+    g.moveTo(0, -6);
+    g.quadraticCurveTo(52, -10, 88, 0);
+    g.quadraticCurveTo(52, 9, 0, 6);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = CREAM;
+    g.lineWidth = 1.6;
+    g.beginPath();
+    g.moveTo(8, 0);
+    g.lineTo(80, 0);
+    g.stroke();
+    g.restore();
   }
-  for (let i = 10; i < 15; i++) {
-    const t = i / 14;
-    const ang = lerp(-132, 22, t) * (Math.PI / 180);
-    const bx = 2 + Math.cos(ang) * 32; const by = -2 + Math.sin(ang) * 29;
-    const len = 54 + Math.sin(t * Math.PI) * 18;
-    g.save(); g.translate(bx, by); g.rotate(ang);
-    drawEagleFeather(g, len, 12.2, 4.6, INK, CREAM); g.restore();
-  }
-  g.fillStyle = INK; g.beginPath();
-  g.moveTo(-24, -27); g.lineTo(-32, -16);
-  g.quadraticCurveTo(-38, -11, -36, -8); g.lineTo(-31, -3); g.lineTo(-46.5, 13.5);
-  g.quadraticCurveTo(-48, 17, -43.5, 18.2); g.lineTo(-34.5, 19.2); g.lineTo(-35.2, 21.8);
-  g.quadraticCurveTo(-39.5, 23.6, -37.5, 25.5); g.lineTo(-30.5, 26.8);
-  g.quadraticCurveTo(-38, 28.4, -36.5, 30.8); g.lineTo(-32, 33.8);
-  g.quadraticCurveTo(-37.5, 38.5, -34.5, 42.8);
-  g.quadraticCurveTo(-28, 46.5, -13, 45.2);
-  g.quadraticCurveTo(-15, 62, -13, 76);
-  g.lineTo(-36, 92); g.lineTo(-36, 108); g.lineTo(54, 108);
-  g.lineTo(44, 72); g.lineTo(32, 12);
-  g.quadraticCurveTo(26, -16, 10, -28); g.closePath(); g.fill();
-  g.fillStyle = CREAM; g.beginPath();
-  g.moveTo(-31.5, -6.5); g.lineTo(-20.5, -5.8); g.lineTo(-22.5, -3.5); g.lineTo(-29.5, -3.8);
-  g.closePath(); g.fill();
-  g.fillStyle = INK; g.fillRect(-28.5, -5.4, 3.6, 2.0);
-  g.fillStyle = RED_TOP; g.beginPath();
-  g.moveTo(-31, 9); g.lineTo(-14, 14); g.lineTo(-18, 19.5); g.lineTo(-28, 13.5);
-  g.closePath(); g.fill();
-  g.strokeStyle = RED_TOP; g.lineWidth = 2.0; g.lineCap = 'round'; g.beginPath();
-  g.moveTo(-29, 21.5); g.quadraticCurveTo(-22, 26, -24, 34);
-  g.moveTo(-28, 40.5); g.quadraticCurveTo(-18, 41.5, -10, 38);
-  g.moveTo(-7, 50); g.quadraticCurveTo(-8, 66, -1, 84); g.stroke();
+  // 頭部と肩のシルエット
+  g.fillStyle = INK;
+  g.beginPath();
+  g.moveTo(-34, -52); // 額
+  g.quadraticCurveTo(-44, -38, -42, -26);
+  g.lineTo(-52, -12); // 鼻
+  g.lineTo(-42, -8);
+  g.lineTo(-46, 0); // 唇
+  g.lineTo(-40, 6);
+  g.quadraticCurveTo(-44, 16, -34, 22); // 顎
+  g.quadraticCurveTo(-22, 30, -18, 44); // 首
+  g.lineTo(-30, 100); // 胸
+  g.lineTo(70, 100);
+  g.quadraticCurveTo(52, 40, 40, 6); // 背中
+  g.quadraticCurveTo(34, -34, 8, -52); // 後頭部
+  g.quadraticCurveTo(-14, -64, -34, -52);
+  g.closePath();
+  g.fill();
+  // 額のバンドと目
   g.fillStyle = CREAM;
-  for (let i = 0; i < 3; i++) {
-    const ox = -1 + i * 7.2; g.beginPath(); g.moveTo(ox, -6);
-    g.quadraticCurveTo(ox + 6, 26, ox + 1.5, 62); g.lineTo(ox - 1.2, 62);
-    g.quadraticCurveTo(ox + 3.2, 26, ox - 2.6, -6); g.closePath(); g.fill();
-  }
-  g.fillStyle = RED_TOP; g.fillRect(-6, 48, 22, 4.2); g.fillRect(-6, 56, 21, 3.6);
-  g.restore();
-  g.beginPath(); g.arc(cx, cy, sr, 0, TAU);
-  g.strokeStyle = INK; g.lineWidth = 7; g.stroke();
-  g.save(); g.translate(cx, cy); g.scale(u, u);
-  for (let i = 0; i < 11; i++) {
-    const t = i / 14;
-    const ang = lerp(-132, 22, t) * (Math.PI / 180);
-    const bx = 2 + Math.cos(ang) * 32; const by = -2 + Math.sin(ang) * 29;
-    const len = 54 + Math.sin(t * Math.PI) * 20;
-    g.save(); g.translate(bx, by); g.rotate(ang);
-    drawEagleFeather(g, len, 12.2, 4.4, INK, CREAM); g.restore();
-  }
-  g.save(); g.translate(-7, -21); g.rotate(0.24);
-  g.fillStyle = INK; g.fillRect(-26, -6.5, 52, 13);
-  g.fillStyle = CREAM; g.fillRect(-24, -4.4, 48, 8.8);
-  g.fillStyle = INK;
-  for (let i = -2; i <= 2; i++) {
-    const dx = i * 9.6; g.beginPath(); g.moveTo(dx, -4.2);
-    g.lineTo(dx + 4.4, 0); g.lineTo(dx, 4.2); g.lineTo(dx - 4.4, 0); g.closePath(); g.fill();
-  }
-  g.restore();
-  g.save(); g.translate(14, -14); g.fillStyle = INK; g.beginPath();
-  g.moveTo(-4, 6); g.lineTo(4, 6); g.lineTo(9, 46); g.lineTo(2, 41); g.lineTo(-2, 48);
-  g.closePath(); g.fill();
-  g.strokeStyle = CREAM; g.lineWidth = 1.6; g.beginPath();
-  g.moveTo(0, 10); g.lineTo(2, 40); g.stroke();
-  g.fillStyle = INK; g.beginPath(); g.arc(0, 0, 10.5, 0, TAU); g.fill();
-  g.fillStyle = CREAM; g.beginPath(); g.arc(0, 0, 7.2, 0, TAU); g.fill();
-  g.fillStyle = RED_TOP; g.beginPath(); g.arc(0, 0, 4.2, 0, TAU); g.fill();
-  g.restore();
   g.save();
-  g.strokeStyle = INK; g.lineWidth = 5.4; g.lineCap = 'round'; g.beginPath();
-  g.moveTo(-32, 26.8); g.lineTo(-101, 61); g.stroke();
-  g.strokeStyle = CREAM; g.lineWidth = 1.4; g.beginPath();
-  g.moveTo(-35, 26.8); g.lineTo(-96, 57); g.stroke();
-  g.save(); g.translate(-91, 56); g.rotate(-0.1); g.fillStyle = INK; g.beginPath();
-  g.moveTo(-6, 1); g.lineTo(-7.5, -17); g.lineTo(7.5, -17); g.lineTo(5.5, 1);
-  g.closePath(); g.fill();
-  g.fillStyle = CREAM; g.fillRect(-5.2, -14.2, 10.4, 2.4); g.restore();
-  g.strokeStyle = CREAM; g.lineWidth = 2.0; g.beginPath();
-  g.moveTo(-88, 36); g.bezierCurveTo(-96, 20, -76, 10, -87, -8); g.stroke();
-  g.strokeStyle = INK; g.lineWidth = 1.1; g.beginPath();
-  g.moveTo(-85.5, 35); g.bezierCurveTo(-92, 20, -74, 10, -84, -8); g.stroke();
-  for (const [fx, fy, fl, ang] of [[-60, 41, 28, 1.72], [-73, 47.5, 24, 1.84]]) {
-    g.save(); g.translate(fx, fy); g.rotate(ang);
-    drawEagleFeather(g, fl, 7.6, 2.2, INK, CREAM); g.restore();
+  g.translate(-16, -44);
+  g.rotate(0.32);
+  g.fillRect(-26, -4, 52, 8);
+  g.fillStyle = RED;
+  for (let i = -2; i <= 2; i++) {
+    g.beginPath();
+    g.moveTo(i * 10, -3);
+    g.lineTo(i * 10 + 4, 0);
+    g.lineTo(i * 10, 3);
+    g.lineTo(i * 10 - 4, 0);
+    g.closePath();
+    g.fill();
   }
-  g.restore(); g.restore();
-  drawThunderbird(g, W * 0.5, 908, 1.85, INK, TURQ);
-  g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = INK;
-  g.save(); g.translate(W * 0.5, 998); g.scale(0.92, 1);
-  g.font = `900 54px ${fontBase}`; g.fillText('ORGANIC LEAF', 0, 0); g.restore();
+  g.restore();
+  g.fillStyle = CREAM;
+  g.fillRect(-36, -24, 9, 3);
+  // 首飾り
+  g.strokeStyle = CREAM;
+  g.lineWidth = 3;
+  g.beginPath();
+  g.arc(-2, 34, 22, 0.25, Math.PI - 0.5);
+  g.stroke();
+  g.restore();
+
+  // 長いパイプ（口元から左へ伸び、左端に火皿。太陽の外まで出る）
+  g.save();
+  g.translate(cx, cy);
+  g.scale(u, u);
+  g.strokeStyle = '#E8E2D2';
+  g.lineWidth = 5;
+  g.lineCap = 'round';
+  g.beginPath();
+  g.moveTo(-44, 2);
+  g.lineTo(-128, -14);
+  g.stroke();
+  g.strokeStyle = INK;
+  g.lineWidth = 1.6;
+  g.beginPath();
+  g.moveTo(-44, 5);
+  g.lineTo(-126, -11);
+  g.stroke();
+  // 火皿
   g.fillStyle = INK;
-  g.fillRect(W * 0.14, 1036, W * 0.32, 2.8);
-  g.fillRect(W * 0.54, 1036, W * 0.32, 2.8);
-  g.fillStyle = RED_TOP; g.beginPath();
-  g.moveTo(W * 0.5, 1029); g.lineTo(W * 0.5 + 8, 1037.4);
-  g.lineTo(W * 0.5, 1045.8); g.lineTo(W * 0.5 - 8, 1037.4); g.closePath(); g.fill();
-  drawArcText(g, 'TURQUOISE', W * 0.5, 1084, W * 99, `800 44px ${fontBase}`, 10, 0.94);
-  g.fillStyle = 'rgba(18,21,24,0.88)';
-  drawArcText(g, '100% ORGANIC TOBACCO  •  14', W * 0.5, 1134, W * 99, `700 20px ${fontBase}`, 3, 0.95);
-  g.fillStyle = 'rgba(235,248,255,0.28)'; g.fillRect(0, 0, W, 5);
+  g.beginPath();
+  g.moveTo(-138, -30);
+  g.lineTo(-118, -30);
+  g.lineTo(-122, -12);
+  g.lineTo(-134, -12);
+  g.closePath();
+  g.fill();
+  g.fillStyle = CREAM;
+  g.fillRect(-136, -33, 16, 4);
+  // 煙
+  g.strokeStyle = 'rgba(243,236,220,0.9)';
+  g.lineWidth = 3;
+  g.beginPath();
+  g.moveTo(-128, -38);
+  g.bezierCurveTo(-138, -54, -118, -62, -128, -80);
+  g.stroke();
+  // パイプを持つ手
+  g.fillStyle = INK;
+  g.beginPath();
+  g.ellipse(-84, 6, 13, 9, -0.4, 0, TAU);
+  g.fill();
+  g.restore();
+
+  // 左側の英文
+  g.textAlign = 'left';
+  g.fillStyle = INK;
+  g.font = `800 37px ${fontBase}`;
+  g.fillText('MADE WITH', W * 0.055, H * 0.335);
+  g.fillText('ORGANIC TOBACCO', W * 0.055, H * 0.362);
+  g.fillText('100% ADDITIVE-FREE', W * 0.055, H * 0.389);
+
+  // 太陽の下の区切り線
+  g.fillStyle = CREAM;
+  g.fillRect(W * 0.045, H * 0.445, W * 0.91, 5);
+
+  // 健康警告文（白文字・下半分いっぱい）
+  g.fillStyle = '#FFFFFF';
+  g.font = `700 74px ${jpBase}`;
+  const warn = [
+    'たばこの煙は、子供の健',
+    '康にも悪影響を及ぼしま',
+    'す。たばこの誤飲を防ぐ',
+    'ため、乳幼児の手が届か',
+    'ない所に保管・廃棄を。',
+  ];
+  warn.forEach((line, i) => {
+    g.fillText(line, W * 0.045, H * (0.505 + i * 0.062));
+  });
+
+  // 下部の注記
+  g.font = `600 30px ${jpBase}`;
+  const note = [
+    '「additive-free」、「無添加」、「natural」、',
+    '「organic」の表現は、健康への悪影響が他製品',
+    'より小さいことを意味するものではありません。',
+  ];
+  note.forEach((line, i) => {
+    g.fillText(line, W * 0.045, H * (0.845 + i * 0.032));
+  });
+
+  packFaceCanvas = c;
   return c;
 }
 
-// 蓋正面のターコイズテクスチャ
+// 正面テクスチャ（全面アートの下側＝正面の高さ分）
+function makeFrontTexture() {
+  const face = makePackFaceCanvas();
+  const W = 1024;
+  const H = Math.round((W * BHF) / BW);
+  const [c, g] = canvasOf(W, H);
+  const top = face.height - H;
+  g.drawImage(face, 0, top, W, H, 0, 0, W, H);
+  return c;
+}
+
+// 蓋正面のテクスチャ（全面アートの上側＝蓋の高さ分）
 function makeLidFrontTexture() {
+  const face = makePackFaceCanvas();
   const W = 512;
   const H = Math.round((W * (BH - BHF)) / BW);
   const [c, g] = canvasOf(W, H);
-  fillTurquoisePaper(g, W, H, 107);
-  g.strokeStyle = '#121518'; g.lineWidth = 3; g.strokeRect(18, 18, W - 36, H - 36);
-  drawThunderbird(g, W * 0.5, H * 0.5, 1.05, '#121518', '#08A2D3');
+  g.drawImage(face, 0, 0, face.width, face.height - Math.round((face.width * BHF) / BW), 0, 0, W, H);
   return c;
 }
 
